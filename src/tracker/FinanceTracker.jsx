@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback, useId } from "react";
 import { loadData, saveData, saveLocalNow, refreshFromRemote, syncWhenOnline } from "../db";
 import { merge3 } from "../merge";
+import AssistantsCard from "../AssistantsCard";
+import { ASSISTANTS_ON } from "../access";
 import { isLockEnabled, isWebAuthnSupported, hasWebAuthnCredential, hasPin, enrollWebAuthn, setPin as setLockPin, disableLock } from "../lock";
 
 const TABS = ["Dashboard", "Banks", "Investments", "Analytics", "Notes", "Settings"];
@@ -14,7 +16,7 @@ const CURRENCY_LIST = Object.keys(CURRENCY_SYMBOLS);
 const INVESTMENT_BUCKETS = ["Stocks","ETF","Crypto","Artwork","Watches","Real Estate","Companies","Bonds","Other"];
 const BUCKET_ICONS = { Stocks:"📈", ETF:"📊", Crypto:"🪙", Artwork:"🖼️", Watches:"⌚", "Real Estate":"🏠", Companies:"🏢", Bonds:"📜", Other:"📦" };
 function bucketColor(bucket){ const idx=INVESTMENT_BUCKETS.indexOf(bucket); return COLORS_LIST[Math.max(0,idx)%COLORS_LIST.length]; }
-const VERSION = "v5.20.1";
+const VERSION = "v5.21.0";
 
 function sym(c){ return CURRENCY_SYMBOLS[c]||(c?c+" ":""); }
 const fmtNum = n => Number(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -122,6 +124,7 @@ const THEMES = {
   light:{ bg:"#f8fafc", card:"#ffffff", card2:"#f1f5f9", border:"#e2e8f0", text:"#0f172a", subtext:"#475569", faint:"#94a3b8", input:"#ffffff" }
 };
 let T = THEMES.light;
+let ASSISTANT = false; // true while an invited assistant is editing: hides bulk deletes
 
 const rateCache={};
 // Rate-service health, exposed as a tiny pub/sub hook so any component can
@@ -517,7 +520,7 @@ function EnvelopeView({bank,bankId,setBanks,tags}){
               </div>
               <Btn small color={color} onClick={()=>setShowTx(e.id)}>+</Btn>
               <Btn small outline color={color} onClick={()=>setShowHist(e.id)}>📄</Btn>
-              {!e.isUnalloc&&<Btn small outline color="#ef4444" onClick={()=>setConfirmDelEnv({id:e.id,name:e.name,hasContent:e.balance!==0||e.transactions.length>0})}>🗑</Btn>}
+              {!e.isUnalloc&&!ASSISTANT&&<Btn small outline color="#ef4444" onClick={()=>setConfirmDelEnv({id:e.id,name:e.name,hasContent:e.balance!==0||e.transactions.length>0})}>🗑</Btn>}
             </div>
           </div>
         ))}
@@ -775,7 +778,7 @@ function BanksSection({banks,setBanks,tags,focusBank,clearFocusBank}){
                         <Btn small outline color={color} onClick={()=>{setShowBankHist(bk.id);setBankHistVisible(HIST_PAGE_SIZE);}}>📄</Btn>
                         <Btn small outline color={color} onClick={()=>setTransferBank(bk)}>⇄</Btn>
                         <Btn small outline color={color} onClick={()=>toggle(bk.id)}>{expandedSet[bk.id]?"▲":"▼"}</Btn>
-                        <Btn small outline color="#ef4444" onClick={()=>setConfirmDel({id:bk.id,name:bk.name,hasContent:bankTotal(bk)!==0||bk.envelopes.some(e=>e.transactions.length>0)})}>🗑</Btn>
+                        {!ASSISTANT&&<Btn small outline color="#ef4444" onClick={()=>setConfirmDel({id:bk.id,name:bk.name,hasContent:bankTotal(bk)!==0||bk.envelopes.some(e=>e.transactions.length>0)})}>🗑</Btn>}
                       </div>
                     </div>
                     {expandedSet[bk.id]&&<div style={{borderTop:`1px solid ${T.border}`,padding:"12px 16px"}}><EnvelopeView bank={bk} bankId={bk.id} setBanks={setBanks} tags={tags}/></div>}
@@ -930,7 +933,7 @@ function BucketBlock({bucket,invs,bucketItems,overviewCur,onAddItem,onEditInv,on
                 </div>
                 <div style={{display:"flex",gap:4}}>
                   <Btn small color="#8B5CF6" onClick={()=>onAddItem(inv.id)}>+ Holding</Btn>
-                  <Btn small outline color="#ef4444" onClick={()=>onDelInv({id:inv.id,name:inv.name})}>🗑</Btn>
+                  {!ASSISTANT&&<Btn small outline color="#ef4444" onClick={()=>onDelInv({id:inv.id,name:inv.name})}>🗑</Btn>}
                 </div>
               </div>
               <div style={{display:"flex",flexDirection:"column",gap:6}}>
@@ -956,7 +959,7 @@ function BucketBlock({bucket,invs,bucketItems,overviewCur,onAddItem,onEditInv,on
                           <Btn small color="#8B5CF6" onClick={()=>{setUpdateValOf({invId:inv.id,itemId:it.id});setNewVal(String(it.value));}}>Update</Btn>
                           <div style={{display:"flex",gap:3}}>
                             <Btn small outline color={T.subtext} onClick={()=>onHist({invId:inv.id,itemId:it.id})}>📄</Btn>
-                            <Btn small outline color="#ef4444" onClick={()=>onDelItem({invId:inv.id,itemId:it.id,name:it.name})}>🗑</Btn>
+                            {!ASSISTANT&&<Btn small outline color="#ef4444" onClick={()=>onDelItem({invId:inv.id,itemId:it.id,name:it.name})}>🗑</Btn>}
                           </div>
                         </div>
                       </div>
@@ -1986,6 +1989,7 @@ function SettingsSection({tags,setTags,banks,theme,setTheme,appName,setAppName,p
       </div>
       <DashboardLayoutCard dashboardOrder={dashboardOrder} setDashboardOrder={setDashboardOrder}/>
       <PinnedBudgetsCard banks={banks} pinnedBudgets={pinnedBudgets} setPinnedBudgets={setPinnedBudgets}/>
+      {ASSISTANTS_ON&&<AssistantsCard ownerId={userId} ownerName={displayName} ownerEmail={userEmail} T={T}/>}
       <LockSettingsCard userId={userId} userEmail={userEmail}/>
       <div style={card}>
         <div style={{fontSize:14,fontWeight:700,color:T.text,marginBottom:12}}>🎨 Appearance</div>
@@ -2028,7 +2032,9 @@ function SettingsSection({tags,setTags,banks,theme,setTheme,appName,setAppName,p
     </div>
   );
 }
-export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOffline,onSignOut}){
+export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOffline,assistantFor,onSignOut}){
+  ASSISTANT=!!assistantFor;
+  const[loadFailed,setLoadFailed]=useState(false);
   const[tab,setTab]=useState(0);
   const[theme,setTheme]=useState("light");
   T=THEMES[theme];
@@ -2091,6 +2097,8 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
     (async()=>{
       setSyncStatus("loading");
       const data=await loadData(userId);
+      // an assistant must never start from blank defaults and save them over the owner's books
+      if(!data&&assistantFor){setLoadFailed(true);return;}
       applyPayload(data);
       setSyncStatus("saved");
       initialLoadDone.current=true;
@@ -2202,6 +2210,7 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
   return(
     <div style={{minHeight:"100vh",background:T.bg,color:T.text,fontFamily:"system-ui,sans-serif"}}>
       <ToastHost/>
+      {assistantFor&&<div style={{background:"#8B5CF6",color:"#fff",textAlign:"center",fontSize:12.5,fontWeight:700,padding:"8px 12px"}}>✏️ Editing {assistantFor}'s books</div>}
       {isOffline&&<div style={{background:"#F97316",color:"#fff",textAlign:"center",fontSize:12,fontWeight:600,padding:"6px 12px"}}>📵 Offline — showing data saved on this device. Changes will sync once you're back online.</div>}
       <div style={{maxWidth:680,margin:"0 auto",padding:"0 16px 40px"}}>
         <div style={{padding:"20px 0 12px",borderBottom:`1px solid ${T.border}`,marginBottom:20,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
@@ -2211,14 +2220,14 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
           </div>
           <div style={{display:"flex",alignItems:"center",gap:8}}>
             <SyncBar status={syncStatus} isOnline={isOnline}/>
-            <button onClick={()=>setTheme(t=>t==="dark"?"light":"dark")} style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:8,padding:"5px 10px",cursor:"pointer",fontSize:14}}>{theme==="dark"?"☀️":"🌙"}</button>
+            {!assistantFor&&<button onClick={()=>setTheme(t=>t==="dark"?"light":"dark")} style={{background:T.card,border:`1px solid ${T.border}`,borderRadius:8,padding:"5px 10px",cursor:"pointer",fontSize:14}}>{theme==="dark"?"☀️":"🌙"}</button>}
             <button onClick={onSignOut} style={{background:"transparent",border:`1px solid ${T.border}`,color:T.subtext,borderRadius:8,padding:"5px 12px",cursor:"pointer",fontSize:12}}>Sign out</button>
           </div>
         </div>
         <div style={{display:"flex",gap:6,overflowX:"auto",marginBottom:24,paddingBottom:4}}>
-          {TABS.map((t,i)=>(<button key={t} onClick={()=>setTab(i)} style={{background:tab===i?TAB_COLORS[i]:T.card,color:tab===i?"#fff":T.subtext,border:"none",borderRadius:8,padding:"7px 14px",cursor:"pointer",fontSize:13,fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>{t}</button>))}
+          {TABS.filter(t=>!assistantFor||t!=="Settings").map((t,i)=>(<button key={t} onClick={()=>setTab(i)} style={{background:tab===i?TAB_COLORS[i]:T.card,color:tab===i?"#fff":T.subtext,border:"none",borderRadius:8,padding:"7px 14px",cursor:"pointer",fontSize:13,fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>{t}</button>))}
         </div>
-        {syncStatus==="loading"?<DashboardSkeleton/>:<>
+        {loadFailed?<div style={{textAlign:"center",padding:32,color:T.subtext,fontSize:14}}>Couldn't load these books. Check your connection and reload.</div>:syncStatus==="loading"?<DashboardSkeleton/>:<>
         {tab===0&&<Dashboard banks={banks} setBanks={setBanks} tags={tags} investments={investments} overviewCur={overviewCur} setOverviewCur={setOverviewCur} hideTotals={hideTotals} setHideTotals={setHideTotals} pinnedBudgets={pinnedBudgets} dashboardOrder={dashboardOrder}/>}
         {tab===1&&<BanksSection banks={banks} setBanks={setBanks} tags={tags} focusBank={focusBank} clearFocusBank={()=>setFocusBank(null)}/>}
         {tab===2&&<InvestmentsSection investments={investments} setInvestments={setInvestments} hideTotals={hideTotals}/>}

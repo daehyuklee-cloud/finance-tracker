@@ -174,6 +174,22 @@ const syncPush = (userId, payload) => serial(() => syncPushInner(userId, payload
 
 // ── Public API ──
 
+// Remove one account's books from this device (used when an assistant signs
+// out or loses access). keepUnsynced: leave it if edits haven't uploaded yet.
+export function purgeLocal(userId, { keepUnsynced = false } = {}) {
+  return serial(async () => {
+    if (keepUnsynced && await hasPending()) return;
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_DATA, STORE_QUEUE], "readwrite");
+      tx.objectStore(STORE_DATA).delete(userId);
+      tx.objectStore(STORE_QUEUE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  });
+}
+
 // Load: reconcile local and cloud. Local edits made offline (or never
 // uploaded) are merged with whatever another device saved, not discarded.
 export async function loadData(userId) {

@@ -1,0 +1,30 @@
+// Turns two snapshots of the books into readable "what changed" lines.
+const flat = d => {
+  const m = new Map();
+  (d?.banks || []).forEach(b => (b.envelopes || []).forEach(e => (e.transactions || []).forEach(t =>
+    m.set(`${b.id}:${e.id}:${t.id}`, { t, bank: b.name, currency: b.currency }))));
+  return m;
+};
+export function describeChanges(before, after) {
+  const a = flat(before), b = flat(after), out = [];
+  b.forEach((v, k) => {
+    const old = a.get(k);
+    if (!old) out.push({ kind: "added", ...v });
+    else {
+      const fields = ["desc", "amount", "type", "tag", "date", "note", "excludeFromBudget"]
+        .filter(f => (old.t[f] ?? "") !== (v.t[f] ?? ""));
+      if (fields.length) out.push({ kind: "changed", ...v, detail: fields.map(f => `${f}: ${old.t[f] ?? "none"} → ${v.t[f] ?? "none"}`).join(", ") });
+    }
+  });
+  a.forEach((v, k) => { if (!b.has(k)) out.push({ kind: "deleted", ...v }); });
+  const names = (d, key) => new Map((d?.[key] || []).map(x => [String(x.id), x]));
+  [["banks", "bank"], ["investments", "investment"]].forEach(([key, label]) => {
+    const x = names(before, key), y = names(after, key);
+    y.forEach((v, id) => {
+      if (!x.has(id)) out.push({ kind: "added", other: `${label} ${v.name}` });
+      else if (key === "investments" && JSON.stringify(x.get(id)) !== JSON.stringify(v)) out.push({ kind: "changed", other: `${label} ${v.name}` });
+    });
+    x.forEach((v, id) => { if (!y.has(id)) out.push({ kind: "deleted", other: `${label} ${v.name}` }); });
+  });
+  return out;
+}

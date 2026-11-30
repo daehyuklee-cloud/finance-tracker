@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from "react";
-import { supabase } from "./db";
-import { signInWithGoogle, signOut } from "./auth";
+import { supabase, purgeLocal } from "./db";
+import { signOut } from "./auth";
+import SignInScreen, { NewPassword, Notice } from "./AuthScreen";
+import { ASSISTANTS_ON, isPasswordUser, findInvite, acceptInvites } from "./access";
 import FinanceTracker from "./tracker/FinanceTracker";
 import { isLockEnabled, isWebAuthnSupported, hasWebAuthnCredential, hasPin, verifyWebAuthn, verifyPin, cacheUser, getCachedUser, clearCachedUser } from "./lock";
 
@@ -71,6 +73,9 @@ export default function App() {
   const [offlineUser, setOfflineUser] = useState(null); // cached identity used when Supabase can't be reached
   const [loading, setLoading] = useState(true);
   const [unlocked, setUnlocked] = useState(!isLockEnabled());
+  const [recovering, setRecovering] = useState(false);
+  // null = checking; otherwise { status: "ok" | "none" | "removed" | "offline", ownerId, ownerName }
+  const [access, setAccess] = useState(null);
 
   useEffect(() => {
     withTimeout(supabase.auth.getSession(), 6000)
@@ -88,7 +93,8 @@ export default function App() {
         if (cached) setOfflineUser(cached);
         setLoading(false);
       });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, s) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((e, s) => {
+      if (e === "PASSWORD_RECOVERY") setRecovering(true);
       setSession(s);
       if (s?.user) cacheUser(s.user);
     });
@@ -96,8 +102,44 @@ export default function App() {
   }, []);
 
   const activeUser = session?.user || offlineUser;
+  const isAssistant = ASSISTANTS_ON && isPasswordUser(activeUser);
 
-  const handleSignOut = () => {
+  // Assistants only get in after the server confirms the invite, and are
+  // re-checked while the app is open so removal takes effect.
+  useEffect(() => {
+    if (!isAssistant) { setAccess(null); return; }
+    let live = true, ownerId = null;
+    const check = async () => {
+      try {
+        const invite = await findInvite(activeUser.email);
+        if (!live) return;
+        if (invite) {
+          ownerId = invite.owner_id;
+          await acceptInvites();
+          setAccess({ status: "ok", ownerId, ownerName: invite.owner_name });
+        } else {
+          const had = ownerId || localStorage.getItem("assist_owner");
+          if (had) await purgeLocal(had);
+          localStorage.removeItem("assist_owner");
+          setAccess({ status: had ? "removed" : "none" });
+          return;
+        }
+        localStorage.setItem("assist_owner", ownerId);
+      } catch {
+        if (live) setAccess(a => a?.status === "ok" ? a : { status: "offline" });
+      }
+    };
+    check();
+    const timer = setInterval(check, 60000);
+    window.addEventListener("focus", check);
+    window.addEventListener("online", check);
+    return () => { live = false; clearInterval(timer); window.removeEventListener("focus", check); window.removeEventListener("online", check); };
+  // eslint-disable-next-line
+  }, [isAssistant, activeUser?.email]);
+
+  const handleSignOut = async () => {
+    // don't leave the owner's books on an assistant's device
+    if (isAssistant && access?.ownerId) await purgeLocal(access.ownerId, { keepUnsynced: true }).catch(() => {});
     clearCachedUser();
     setOfflineUser(null);
     signOut();
@@ -109,29 +151,27 @@ export default function App() {
     </div>
   );
 
-  if (!activeUser) return (
-    <div style={{ minHeight: "100vh", background: "#f8fafc", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "system-ui", padding: 16 }}>
-      <div style={{ textAlign: "center" }}>
-        <div style={{ fontSize: 40, marginBottom: 12 }}>💰</div>
-        <div style={{ fontSize: 28, fontWeight: 800, color: "#0f172a", marginBottom: 8 }}>acountee</div>
-        <div style={{ fontSize: 14, color: "#64748b", marginBottom: 8 }}>Managing Your Finances in One Place</div>
-        {!navigator.onLine && <div style={{ fontSize: 13, color: "#F97316", marginBottom: 24 }}>You're offline, and there's no previous sign-in cached on this device.</div>}
-        <button
-          onClick={signInWithGoogle}
-          style={{ background: "#fff", color: "#0f172a", border: "1px solid #e2e8f0", borderRadius: 12, padding: "12px 28px", fontSize: 15, fontWeight: 600, cursor: "pointer", display: "flex", alignItems: "center", gap: 10, margin: "0 auto", boxShadow: "0 2px 8px rgba(0,0,0,0.06)" }}
-        >
-          <img src="https://www.google.com/favicon.ico" width={18} height={18} alt="G" />
-          Sign in with Google
-        </button>
-      </div>
-    </div>
-  );
+  if (recovering && session) return <NewPassword onDone={() => setRecovering(false)} />;
+
+  if (!activeUser) return <SignInScreen />;
 
   if (!unlocked) return <LockScreen onUnlocked={() => setUnlocked(true)} onGiveUp={handleSignOut} />;
 
+  if (isAssistant && access?.status !== "ok") {
+    if (!access) return <Notice title="Checking access…" text="One moment." />;
+    const text = {
+      none: "This account hasn't been invited to anyone's books.",
+      removed: "Your access has been removed by the owner.",
+      offline: "Connect to the internet so we can confirm your access.",
+    }[access.status];
+    return <Notice title="Can't open books" text={text} action="Sign out" onAction={handleSignOut} />;
+  }
+
   return (
     <FinanceTracker
-      userId={activeUser.id}
+      key={isAssistant ? access.ownerId : activeUser.id}
+      assistantFor={isAssistant ? access.ownerName || "the owner" : null}
+      userId={isAssistant ? access.ownerId : activeUser.id}
       userEmail={activeUser.email}
       userName={activeUser.user_metadata?.full_name || activeUser.user_metadata?.name || ""}
       userPhoto={activeUser.user_metadata?.avatar_url || activeUser.user_metadata?.picture || ""}
