@@ -1,13 +1,13 @@
 import { useState, useEffect } from "react";
-import { listInvites, addInvite, removeInvite, listHistory, inviteLink } from "./access";
+import { listInvites, createInviteLink, removeInvite, listHistory } from "./access";
 import { describeChanges } from "./activity";
 
 const VERB = { added: "added", changed: "changed", deleted: "deleted" };
 
-export default function AssistantsCard({ ownerId, ownerName, ownerEmail, T }) {
+export default function AssistantsCard({ ownerId, ownerName, T }) {
   const [invites, setInvites] = useState(null);
   const [history, setHistory] = useState([]);
-  const [email, setEmail] = useState("");
+  const [link, setLink] = useState("");
   const [msg, setMsg] = useState("");
   const [confirmId, setConfirmId] = useState(null);
 
@@ -21,16 +21,13 @@ export default function AssistantsCard({ ownerId, ownerName, ownerEmail, T }) {
   };
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [ownerId]);
 
-  const invite = async () => {
-    const e = email.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) { setMsg("Enter a valid email address."); return; }
-    if (e === (ownerEmail || "").toLowerCase()) { setMsg("That's your own email."); return; }
-    try { await addInvite(ownerId, ownerName, e); setEmail(""); setMsg("Invited. Send them the invite link below."); load(); }
-    catch (err) { setMsg(err.code === "23505" ? "Already invited." : "Couldn't invite. Try again."); }
+  const create = async () => {
+    try { setLink(await createInviteLink(ownerId, ownerName)); setMsg(""); load(); }
+    catch { setMsg("Couldn't create a link. Check your connection and the database setup."); }
   };
-  const copy = async e => {
-    try { await navigator.clipboard.writeText(inviteLink(e)); setMsg("Invite link copied."); }
-    catch { setMsg(inviteLink(e)); }
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(link); setMsg("Link copied."); }
+    catch { setMsg("Press and hold the link to copy it."); }
   };
   const remove = async id => {
     if (confirmId !== id) { setConfirmId(id); return; }
@@ -46,19 +43,22 @@ export default function AssistantsCard({ ownerId, ownerName, ownerEmail, T }) {
     <div style={card}>
       <div style={{ fontSize: 14, fontWeight: 700, color: T.text, marginBottom: 4 }}>🤝 Assistants</div>
       <div style={{ fontSize: 12, color: T.subtext, marginBottom: 12 }}>Invited people can view and edit your books. They can't delete your account or invite others.</div>
-      <div style={{ display: "flex", gap: 8 }}>
-        <input type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === "Enter" && invite()} placeholder="Assistant's email"
-          style={{ flex: 1, minWidth: 0, background: T.input, border: `1px solid ${T.border}`, borderRadius: 8, padding: "8px 10px", color: T.text, fontSize: 14 }} />
-        <button onClick={invite} style={{ ...small("#3B82F6"), background: "#3B82F6", color: "#fff", fontWeight: 700 }}>Invite</button>
-      </div>
+      <button onClick={create} style={{ ...small("#3B82F6"), background: "#3B82F6", color: "#fff", fontWeight: 700, padding: "8px 14px" }}>Create invite link</button>
+      {link && <div style={{ marginTop: 10 }}>
+        <div style={{ display: "flex", gap: 8 }}>
+          <input readOnly value={link} onFocus={e => e.target.select()} aria-label="Invite link"
+            style={{ flex: 1, minWidth: 0, background: T.input, border: `1px solid ${T.border}`, borderRadius: 8, padding: "8px 10px", color: T.text, fontSize: 12 }} />
+          <button onClick={copy} style={small("#3B82F6")}>Copy</button>
+        </div>
+        <div style={{ fontSize: 11, color: T.faint, marginTop: 6 }}>Works once, for 48 hours. Anyone who has it can get in, so send it privately. It won't be shown again.</div>
+      </div>}
       {msg && <div style={{ fontSize: 12, color: T.subtext, marginTop: 8, wordBreak: "break-all" }}>{msg}</div>}
       {invites?.map(i => (
         <div key={i.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "10px 0", borderTop: `1px solid ${T.border}`, marginTop: 10 }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: T.text, overflow: "hidden", textOverflow: "ellipsis" }}>{i.invitee_email}</div>
-            <div style={{ fontSize: 11, color: i.accepted_at ? "#10B981" : "#F59E0B", fontWeight: 700 }}>{i.accepted_at ? "Active" : "Invite pending"}</div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: T.text, overflow: "hidden", textOverflow: "ellipsis" }}>{i.member_email || "Unused link"}</div>
+            <div style={{ fontSize: 11, color: i.accepted_at ? "#10B981" : "#F59E0B", fontWeight: 700 }}>{i.accepted_at ? "Active" : new Date(i.expires_at) < new Date() ? "Expired" : `Expires ${new Date(i.expires_at).toLocaleString()}`}</div>
           </div>
-          {!i.accepted_at && <button onClick={() => copy(i.invitee_email)} style={small("#3B82F6")}>Copy link</button>}
           <button onClick={() => remove(i.id)} style={small("#ef4444")}>{confirmId === i.id ? "Tap again to remove" : "Remove"}</button>
         </div>
       ))}

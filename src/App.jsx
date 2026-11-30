@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { supabase, purgeLocal } from "./db";
 import { signOut } from "./auth";
-import SignInScreen, { NewPassword, Notice } from "./AuthScreen";
-import { ASSISTANTS_ON, isPasswordUser, findInvite, acceptInvites } from "./access";
+import SignInScreen, { Notice } from "./AuthScreen";
+import { ASSISTANTS_ON, isPasswordUser, findAccess, redeemPendingInvite } from "./access";
 import FinanceTracker from "./tracker/FinanceTracker";
 import { isLockEnabled, isWebAuthnSupported, hasWebAuthnCredential, hasPin, verifyWebAuthn, verifyPin, cacheUser, getCachedUser, clearCachedUser } from "./lock";
 
@@ -73,7 +73,6 @@ export default function App() {
   const [offlineUser, setOfflineUser] = useState(null); // cached identity used when Supabase can't be reached
   const [loading, setLoading] = useState(true);
   const [unlocked, setUnlocked] = useState(!isLockEnabled());
-  const [recovering, setRecovering] = useState(false);
   // null = checking; otherwise { status: "ok" | "none" | "removed" | "offline", ownerId, ownerName }
   const [access, setAccess] = useState(null);
 
@@ -93,8 +92,7 @@ export default function App() {
         if (cached) setOfflineUser(cached);
         setLoading(false);
       });
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((e, s) => {
-      if (e === "PASSWORD_RECOVERY") setRecovering(true);
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, s) => {
       setSession(s);
       if (s?.user) cacheUser(s.user);
     });
@@ -111,17 +109,17 @@ export default function App() {
     let live = true, ownerId = null;
     const check = async () => {
       try {
-        const invite = await findInvite(activeUser.email);
+        const linkOk = await redeemPendingInvite();
+        const invite = await findAccess(activeUser.id);
         if (!live) return;
         if (invite) {
           ownerId = invite.owner_id;
-          await acceptInvites();
           setAccess({ status: "ok", ownerId, ownerName: invite.owner_name });
         } else {
           const had = ownerId || localStorage.getItem("assist_owner");
           if (had) await purgeLocal(had);
           localStorage.removeItem("assist_owner");
-          setAccess({ status: had ? "removed" : "none" });
+          setAccess(a => ({ status: had ? "removed" : !linkOk || a?.status === "badlink" ? "badlink" : "none" }));
           return;
         }
         localStorage.setItem("assist_owner", ownerId);
@@ -135,7 +133,7 @@ export default function App() {
     window.addEventListener("online", check);
     return () => { live = false; clearInterval(timer); window.removeEventListener("focus", check); window.removeEventListener("online", check); };
   // eslint-disable-next-line
-  }, [isAssistant, activeUser?.email]);
+  }, [isAssistant, activeUser?.id]);
 
   const handleSignOut = async () => {
     // don't leave the owner's books on an assistant's device
@@ -151,8 +149,6 @@ export default function App() {
     </div>
   );
 
-  if (recovering && session) return <NewPassword onDone={() => setRecovering(false)} />;
-
   if (!activeUser) return <SignInScreen />;
 
   if (!unlocked) return <LockScreen onUnlocked={() => setUnlocked(true)} onGiveUp={handleSignOut} />;
@@ -161,6 +157,7 @@ export default function App() {
     if (!access) return <Notice title="Checking access…" text="One moment." />;
     const text = {
       none: "This account hasn't been invited to anyone's books.",
+      badlink: "That invite link has expired or was already used. Ask for a new one.",
       removed: "Your access has been removed by the owner.",
       offline: "Connect to the internet so we can confirm your access.",
     }[access.status];

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { supabase } from "./db";
 import { signInWithGoogle } from "./auth";
-import { ASSISTANTS_ON, MIN_PASSWORD } from "./access";
+import { ASSISTANTS_ON, MIN_PASSWORD, pendingInvite } from "./access";
 
 const page = { minHeight: "100vh", background: "#f8fafc", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "system-ui", padding: 16 };
 const box = { textAlign: "center", width: "100%", maxWidth: 320, color: "#0f172a" };
@@ -20,30 +20,10 @@ export function Notice({ title, text, action, onAction }) {
   );
 }
 
-export function NewPassword({ onDone }) {
-  const [p1, setP1] = useState(""); const [p2, setP2] = useState(""); const [err, setErr] = useState("");
-  const submit = async e => {
-    e.preventDefault();
-    if (p1.length < MIN_PASSWORD) return setErr(`Use at least ${MIN_PASSWORD} characters.`);
-    if (p1 !== p2) return setErr("Passwords don't match.");
-    const { error } = await supabase.auth.updateUser({ password: p1 });
-    if (error) setErr(error.message); else onDone();
-  };
-  return (
-    <div style={page}><form onSubmit={submit} style={box}>
-      <div style={{ fontSize: 20, fontWeight: 800, marginBottom: 16 }}>Choose a new password</div>
-      <input style={input} type="password" autoComplete="new-password" placeholder={`New password (${MIN_PASSWORD}+ characters)`} value={p1} onChange={e => setP1(e.target.value)} />
-      <input style={input} type="password" autoComplete="new-password" placeholder="Confirm password" value={p2} onChange={e => setP2(e.target.value)} />
-      <button style={primary} type="submit">Save password</button>
-      {err && <div style={{ color: "#ef4444", fontSize: 13, marginTop: 10 }}>{err}</div>}
-    </form></div>
-  );
-}
-
 export default function SignInScreen() {
-  const invited = ASSISTANTS_ON ? new URLSearchParams(window.location.search).get("invite") || "" : "";
-  const [creating, setCreating] = useState(!!invited);
-  const [email, setEmail] = useState(invited);
+  const invited = ASSISTANTS_ON && !!pendingInvite();
+  const [creating, setCreating] = useState(invited);
+  const [email, setEmail] = useState("");
   const [p1, setP1] = useState(""); const [p2, setP2] = useState("");
   const [msg, setMsg] = useState(""); const [busy, setBusy] = useState(false);
 
@@ -53,23 +33,13 @@ export default function SignInScreen() {
     if (creating && p1.length < MIN_PASSWORD) return setMsg(`Use at least ${MIN_PASSWORD} characters.`);
     if (creating && p1 !== p2) return setMsg("Passwords don't match.");
     setBusy(true);
-    if (creating) {
-      const { data, error } = await supabase.auth.signUp({ email, password: p1, options: { emailRedirectTo: window.location.origin } });
-      if (data?.session) { await supabase.auth.signOut(); setMsg("Email confirmation is turned off on the server. Ask the owner to turn it on."); }
-      else setMsg(error ? error.message : "Check your email and click the confirmation link, then sign in.");
-      if (!error && !data?.session) setCreating(false);
-    } else {
-      const { error } = await supabase.auth.signInWithPassword({ email, password: p1 });
-      if (error) setMsg(error.message);
-    }
+    const { data, error } = creating
+      ? await supabase.auth.signUp({ email, password: p1 })
+      : await supabase.auth.signInWithPassword({ email, password: p1 });
+    if (error) setMsg(error.message);
+    else if (!data.session) setMsg("Email confirmation is still on. Ask the owner to turn it off, then use a new invite link.");
     setBusy(false);
   };
-  const forgot = async () => {
-    if (!email) return setMsg("Enter your email first.");
-    const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
-    setMsg(error ? error.message : "If that email has an account, a reset link is on its way.");
-  };
-
   return (
     <div style={page}><div style={box}>
       <div style={{ fontSize: 40, marginBottom: 12 }}>💰</div>
@@ -87,7 +57,6 @@ export default function SignInScreen() {
         {creating && <input style={input} type="password" autoComplete="new-password" placeholder="Confirm password" value={p2} onChange={e => setP2(e.target.value)} />}
         <button style={primary} type="submit" disabled={busy}>{creating ? "Create account" : "Sign in"}</button>
         {msg && <div style={{ fontSize: 13, color: "#475569", marginTop: 10 }}>{msg}</div>}
-        {!creating && <button type="button" style={linkBtn} onClick={forgot}>Forgot password?</button>}
         {invited && <button type="button" style={linkBtn} onClick={() => { setCreating(c => !c); setMsg(""); }}>{creating ? "I already have a password" : "Create my password"}</button>}
       </form>}
     </div></div>

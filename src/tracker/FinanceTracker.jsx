@@ -16,7 +16,7 @@ const CURRENCY_LIST = Object.keys(CURRENCY_SYMBOLS);
 const INVESTMENT_BUCKETS = ["Stocks","ETF","Crypto","Artwork","Watches","Real Estate","Companies","Bonds","Other"];
 const BUCKET_ICONS = { Stocks:"📈", ETF:"📊", Crypto:"🪙", Artwork:"🖼️", Watches:"⌚", "Real Estate":"🏠", Companies:"🏢", Bonds:"📜", Other:"📦" };
 function bucketColor(bucket){ const idx=INVESTMENT_BUCKETS.indexOf(bucket); return COLORS_LIST[Math.max(0,idx)%COLORS_LIST.length]; }
-const VERSION = "v5.21.0";
+const VERSION = "v5.22.0";
 
 function sym(c){ return CURRENCY_SYMBOLS[c]||(c?c+" ":""); }
 const fmtNum = n => Number(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -1989,7 +1989,7 @@ function SettingsSection({tags,setTags,banks,theme,setTheme,appName,setAppName,p
       </div>
       <DashboardLayoutCard dashboardOrder={dashboardOrder} setDashboardOrder={setDashboardOrder}/>
       <PinnedBudgetsCard banks={banks} pinnedBudgets={pinnedBudgets} setPinnedBudgets={setPinnedBudgets}/>
-      {ASSISTANTS_ON&&<AssistantsCard ownerId={userId} ownerName={displayName} ownerEmail={userEmail} T={T}/>}
+      {ASSISTANTS_ON&&<AssistantsCard ownerId={userId} ownerName={displayName} T={T}/>}
       <LockSettingsCard userId={userId} userEmail={userEmail}/>
       <div style={card}>
         <div style={{fontSize:14,fontWeight:700,color:T.text,marginBottom:12}}>🎨 Appearance</div>
