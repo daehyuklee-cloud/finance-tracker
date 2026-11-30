@@ -2,7 +2,7 @@
 const flat = d => {
   const m = new Map();
   (d?.banks || []).forEach(b => (b.envelopes || []).forEach(e => (e.transactions || []).forEach(t =>
-    m.set(`${b.id}:${e.id}:${t.id}`, { t, bank: b.name, currency: b.currency }))));
+    m.set(String(t.id), { t, bank: b.name, envelope: e.name, currency: b.currency }))));
   return m;
 };
 export function describeChanges(before, after) {
@@ -13,7 +13,9 @@ export function describeChanges(before, after) {
     else {
       const fields = ["desc", "amount", "type", "tag", "date", "note", "excludeFromBudget"]
         .filter(f => (old.t[f] ?? "") !== (v.t[f] ?? ""));
-      if (fields.length) out.push({ kind: "changed", ...v, detail: fields.map(f => `${f}: ${old.t[f] ?? "none"} → ${v.t[f] ?? "none"}`).join(", ") });
+      const detail = fields.map(f => `${f}: ${old.t[f] ?? "none"} → ${v.t[f] ?? "none"}`);
+      if (old.bank !== v.bank || old.envelope !== v.envelope) detail.push(`moved from ${old.bank} / ${old.envelope} to ${v.bank} / ${v.envelope}`);
+      if (detail.length) out.push({ kind: "changed", ...v, detail: detail.join(", ") });
     }
   });
   a.forEach((v, k) => { if (!b.has(k)) out.push({ kind: "deleted", ...v }); });

@@ -40,6 +40,7 @@ self.addEventListener("fetch", e => {
     url.hostname.includes("er-api.com") ||
     url.hostname.includes("google.com");
   if (isExternal) return;
+  if (url.pathname.startsWith("/api/")) return; // never cache API responses
 
   // For same-origin requests: network first, cache fallback
   e.respondWith(

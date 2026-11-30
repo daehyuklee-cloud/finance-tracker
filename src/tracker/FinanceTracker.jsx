@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback, useId } from "react";
 import { loadData, saveData, saveLocalNow, refreshFromRemote, syncWhenOnline } from "../db";
 import { merge3 } from "../merge";
+import { UNALLOC_ID, r2, addTransaction, updateTransaction, setHoldingValue } from "../ledger.mjs";
+import ApiKeysCard from "../ApiKeysCard";
 import AssistantsCard from "../AssistantsCard";
 import { ASSISTANTS_ON } from "../access";
 import { isLockEnabled, isWebAuthnSupported, hasWebAuthnCredential, hasPin, enrollWebAuthn, setPin as setLockPin, disableLock } from "../lock";
@@ -9,18 +11,16 @@ const TABS = ["Dashboard", "Banks", "Investments", "Analytics", "Notes", "Settin
 const COLORS_LIST = ["#3B82F6","#10B981","#F59E0B","#8B5CF6","#EC4899","#06B6D4","#F97316","#84CC16","#EF4444","#14B8A6"];
 const BANK_COLOR_CHOICES = ["#3B82F6","#10B981","#F59E0B","#8B5CF6","#EC4899","#06B6D4","#F97316","#84CC16","#EF4444","#14B8A6","#A855F7","#64748B"];
 const ENVELOPE_EMOJIS = ["🗂️","🏠","🚗","🍔","✈️","💊","🎁","💡","📚","👕","🎮","💰","🏦","❤️","🎓","🐶","☕","🛒","💳","🔧","🎵","🏖️","💼","📱"];
-const UNALLOC_ID = "__unallocated__";
 const MAX_HISTORY = 50;
 const CURRENCY_SYMBOLS = { PHP:"₱", SGD:"S$", USD:"$", KRW:"₩", JPY:"¥", EUR:"€", GBP:"£", AUD:"A$", HKD:"HK$", MYR:"RM", IDR:"Rp", THB:"฿" };
 const CURRENCY_LIST = Object.keys(CURRENCY_SYMBOLS);
 const INVESTMENT_BUCKETS = ["Stocks","ETF","Crypto","Artwork","Watches","Real Estate","Companies","Bonds","Other"];
 const BUCKET_ICONS = { Stocks:"📈", ETF:"📊", Crypto:"🪙", Artwork:"🖼️", Watches:"⌚", "Real Estate":"🏠", Companies:"🏢", Bonds:"📜", Other:"📦" };
 function bucketColor(bucket){ const idx=INVESTMENT_BUCKETS.indexOf(bucket); return COLORS_LIST[Math.max(0,idx)%COLORS_LIST.length]; }
-const VERSION = "v5.23.0";
+const VERSION = "v5.24.0";
 
 function sym(c){ return CURRENCY_SYMBOLS[c]||(c?c+" ":""); }
 const fmtNum = n => Number(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
-const r2 = n => Math.round((n+Number.EPSILON)*100)/100; // round to the cent to kill float drift from repeated balance +/-
 const normalizeBanks = banks => (banks||[]).map(b=>({...b,balance:r2(b.balance||0),envelopes:(b.envelopes||[]).map(e=>({...e,balance:r2(e.balance||0)}))})); // one-time snap for balances carrying pre-fix float dust
 
 // ── Toast: lightweight global pub/sub so any component can surface a message
@@ -456,20 +456,14 @@ function EnvelopeView({bank,bankId,setBanks,tags}){
     const amt=parseFloat(tx.amount);
     const isIncome=tx.type==="income";
     const newTx={id:Date.now(),...tx,amount:amt};
-    updateBank(b=>({...b,balance:r2(b.balance+(isIncome?amt:-amt)),envelopes:b.envelopes.map(e=>e.id!==showTx?e:{...e,balance:r2(e.balance+(isIncome?amt:-amt)),transactions:[newTx,...e.transactions]})}));
+    setBanks(bs=>addTransaction(bs,bankId,showTx,newTx));
     setTx({type:"expense",desc:"",amount:"",tag:"",note:"",date:localDateStr()});
     setShowTx(null);
     toast("success","Transaction added.");
   };
   const saveTxEdit=(envId,updated)=>{
-    updateBank(b=>{
-      const env=b.envelopes.find(e=>e.id===envId);
-      const old=env.transactions.find(t=>t.id===updated.id);
-      const oldD=old.type==="income"?old.amount:-old.amount;
-      const newD=updated.type==="income"?updated.amount:-updated.amount;
-      const diff=newD-oldD;
-      return{...b,balance:r2(b.balance+diff),envelopes:b.envelopes.map(e=>e.id!==envId?e:{...e,balance:r2(e.balance+diff),transactions:e.transactions.map(t=>t.id===updated.id?updated:t)})};
-    });
+    const at={bankId,envId};
+    setBanks(bs=>updateTransaction(bs,at,at,updated));
     setEditTx(null);
   };
   const delTx=(envId,txId)=>{
@@ -696,7 +690,7 @@ function BanksSection({banks,setBanks,tags,focusBank,clearFocusBank}){
       }));
     }else{
       const newTx={id:Date.now(),...quickTx,amount:amt};
-      setBanks(bs=>bs.map(b=>String(b.id)!==String(bankId)?b:{...b,balance:r2(b.balance+(isIncome?amt:-amt)),envelopes:b.envelopes.map(e=>String(e.id)!==String(quickTxEnvId)?e:{...e,balance:r2(e.balance+(isIncome?amt:-amt)),transactions:[newTx,...e.transactions]})}));
+      setBanks(bs=>addTransaction(bs,bankId,quickTxEnvId,newTx));
     }
     setQuickTx({type:"expense",desc:"",amount:"",tag:"",note:"",date:localDateStr()});
     setQuickTxEnvId("");setQuickTxErr("");setQuickTxBank(null);
@@ -707,15 +701,8 @@ function BanksSection({banks,setBanks,tags,focusBank,clearFocusBank}){
   const historyTxsAll=()=>banks.flatMap(b=>historyTxsForBank(b)).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
   const saveHistTxEdit=updated=>{
     const{bankId,envId}=editHistTx;
-    setBanks(bs=>bs.map(b=>{
-      if(b.id!==bankId)return b;
-      const env=b.envelopes.find(e=>e.id===envId);
-      const old=env.transactions.find(t=>t.id===updated.id);
-      const oldD=old.type==="income"?old.amount:-old.amount;
-      const newD=updated.type==="income"?updated.amount:-updated.amount;
-      const diff=newD-oldD;
-      return{...b,balance:r2(b.balance+diff),envelopes:b.envelopes.map(e=>e.id!==envId?e:{...e,balance:r2(e.balance+diff),transactions:e.transactions.map(t=>t.id===updated.id?updated:t)})};
-    }));
+    const at={bankId,envId};
+    setBanks(bs=>updateTransaction(bs,at,at,updated));
     setEditHistTx(null);
   };
   const delHistTx=()=>{
@@ -1020,7 +1007,7 @@ function InvestmentsSection({investments,setInvestments,hideTotals}){
   const delItem=(invId,itemId)=>{setInvestments(invs=>invs.map(x=>x.id!==invId?x:{...x,items:x.items.filter(it=>it.id!==itemId)}));setConfirmDelItem(null);};
   const recordValue=(invId,itemId)=>{
     const v=parseFloat(newVal);if(isNaN(v))return;
-    setInvestments(invs=>invs.map(x=>x.id!==invId?x:{...x,items:x.items.map(it=>it.id!==itemId?it:{...it,value:v,history:[...(it.history||[]),{value:v,date:new Date().toISOString()}]})}));
+    setInvestments(invs=>setHoldingValue(invs,invId,itemId,v));
     setNewVal("");setUpdateValOf(null);
   };
 
@@ -1647,7 +1634,7 @@ function QuickAdd({banks,setBanks,tags}){
     if(!tx.amount||parseFloat(tx.amount)<=0){setErr("Please enter a valid amount.");return;}
     const amt=parseFloat(tx.amount);const isIncome=tx.type==="income";
     const newTx={id:Date.now(),...tx,amount:amt};
-    setBanks(bs=>bs.map(b=>String(b.id)!==String(bank.id)?b:{...b,balance:r2(b.balance+(isIncome?amt:-amt)),envelopes:b.envelopes.map(e=>String(e.id)!==String(envId)?e:{...e,balance:r2(e.balance+(isIncome?amt:-amt)),transactions:[newTx,...e.transactions]})}));
+    setBanks(bs=>addTransaction(bs,bank.id,envId,newTx));
     setTx({type:"expense",desc:"",amount:"",tag:"",note:"",date:localDateStr()});
     setErr("");setOpen(false);
     toast("success","Transaction added.");
@@ -1781,7 +1768,7 @@ function PinnedBudgetsSection({banks,setBanks,tags,pinnedBudgets}){
     const isIncome=tx.type==="income";
     const newTx={id:Date.now(),...tx,amount:amt};
     const{bank,env}=showAddFor;
-    setBanks(bs=>bs.map(b=>String(b.id)!==String(bank.id)?b:{...b,balance:r2(b.balance+(isIncome?amt:-amt)),envelopes:b.envelopes.map(e=>String(e.id)!==String(env.id)?e:{...e,balance:r2(e.balance+(isIncome?amt:-amt)),transactions:[newTx,...e.transactions]})}));
+    setBanks(bs=>addTransaction(bs,bank.id,env.id,newTx));
     setTx({type:"expense",desc:"",amount:"",tag:"",note:"",date:localDateStr()});
     setShowAddFor(null);
     toast("success","Transaction added.");
@@ -1990,6 +1977,7 @@ function SettingsSection({tags,setTags,banks,theme,setTheme,appName,setAppName,p
       <DashboardLayoutCard dashboardOrder={dashboardOrder} setDashboardOrder={setDashboardOrder}/>
       <PinnedBudgetsCard banks={banks} pinnedBudgets={pinnedBudgets} setPinnedBudgets={setPinnedBudgets}/>
       {ASSISTANTS_ON&&<AssistantsCard ownerId={userId} ownerName={displayName} T={T}/>}
+      <ApiKeysCard ownerId={userId} T={T}/>
       <LockSettingsCard userId={userId} userEmail={userEmail}/>
       <div style={card}>
         <div style={{fontSize:14,fontWeight:700,color:T.text,marginBottom:12}}>🎨 Appearance</div>
