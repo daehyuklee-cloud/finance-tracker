@@ -28,5 +28,13 @@ export function describeChanges(before, after) {
     });
     x.forEach((v, id) => { if (!y.has(id)) out.push({ kind: "deleted", other: `${label} ${v.name}` }); });
   });
+  const envs = d => new Map((d?.banks || []).flatMap(b => (b.envelopes || []).map(e => [`${b.id}:${e.id}`, { e, bank: b.name }])));
+  const was = envs(before);
+  envs(after).forEach(({ e, bank }, k) => {
+    const old = was.get(k)?.e;
+    if (!old) return;
+    const detail = ["budget", "goal"].filter(f => (old[f] ?? null) !== (e[f] ?? null)).map(f => `${f}: ${old[f] ?? "none"} → ${e[f] ?? "none"}`);
+    if (detail.length) out.push({ kind: "changed", other: `envelope ${e.name}`, bank, detail: detail.join(", ") });
+  });
   return out;
 }

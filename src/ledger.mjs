@@ -37,3 +37,50 @@ export function setHoldingValue(investments, invId, itemId, value, at = new Date
     items: x.items.map(it => !same(it.id, itemId) ? it : { ...it, value, history: [...(it.history || []), { value, date: at }] }),
   });
 }
+
+const SYMBOLS = { PHP: "₱", SGD: "S$", USD: "$", KRW: "₩", JPY: "¥", EUR: "€", GBP: "£", AUD: "A$", HKD: "HK$", MYR: "RM", IDR: "Rp", THB: "฿" };
+const money = (currency, n) => `${SYMBOLS[currency] || currency + " "}${Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export function removeTransaction(banks, at, txId) {
+  const tx = banks.find(b => same(b.id, at.bankId))?.envelopes.find(e => same(e.id, at.envId))?.transactions.find(t => same(t.id, txId));
+  if (!tx) return banks;
+  return inEnvelope(banks, at.bankId, at.envId, -signedAmount(tx), txs => txs.filter(t => !same(t.id, txId)));
+}
+
+// A transfer between two envelopes: an expense on the source (amount + fee)
+// and an income on the destination, linked by transferId. Money moved between
+// your own envelopes doesn't count against the source budget unless asked.
+export function makeTransfer(banks, { from, to, amount, received = amount, fee = 0, date, payee = "", note = "", countInBudget = false, rate, id = Date.now(), extra = {} }) {
+  const src = banks.find(b => same(b.id, from.bankId)), dst = banks.find(b => same(b.id, to.bankId));
+  const cross = src.currency !== dst.currency, internal = same(src.id, dst.id);
+  const total = r2(amount + fee);
+  const transferId = `tr_${id}`;
+  const link = { tag: "Transfer", note, date, transferId, ...(fee ? { fee } : {}), ...(cross ? { rate: rate ?? received / amount } : {}), ...extra };
+  const envName = (b, envId) => b.envelopes.find(e => same(e.id, envId)).name;
+  const out = {
+    id, type: "expense", amount: total, ...link, ...(countInBudget ? {} : { excludeFromBudget: true }),
+    desc: payee || `Transfer to ${internal ? envName(dst, to.envId) : dst.name}${cross ? ` · ${money(dst.currency, received)} received` : ""}${fee ? ` · ${money(src.currency, fee)} fee` : ""}`,
+  };
+  const into = {
+    id: id + 1, type: "income", amount: received, ...link,
+    desc: payee || `Transfer from ${internal ? envName(src, from.envId) : src.name}${cross ? ` · ${money(src.currency, amount)} sent` : ""}`,
+  };
+  return { banks: addTransaction(addTransaction(banks, from.bankId, from.envId, out), to.bankId, to.envId, into), out, into };
+}
+
+// ── Budgets: the numbers the Dashboard shows ──
+export const monthSpend = (env, month) => (env.transactions || [])
+  .filter(t => t.type === "expense" && !t.excludeFromBudget && t.date?.slice(0, 7) === month)
+  .reduce((s, t) => s + t.amount, 0);
+
+// Days left including today. Past months have 0; future months are whole.
+export function daysLeft(month, today) {
+  const [y, m] = month.split("-").map(Number);
+  const length = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const current = today.slice(0, 7);
+  return month < current ? 0 : month > current ? length : length - Number(today.slice(8, 10)) + 1;
+}
+export function budgetStatus(env, month, today) {
+  const spent = r2(monthSpend(env, month)), remaining = r2(env.budget - spent), days = daysLeft(month, today);
+  return { limit: env.budget, spent, remaining, days_left: days, per_day: remaining >= 0 && days > 0 ? r2(remaining / days) : null };
+}

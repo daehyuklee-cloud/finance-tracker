@@ -15,16 +15,26 @@ drop policy if exists "owner manages api keys" on public.api_keys;
 create policy "owner manages api keys" on public.api_keys for all to authenticated
   using (owner_id = auth.uid()) with check (owner_id = auth.uid());
 
+-- Which transactions each key created. Only the database writes this, so a key
+-- cannot claim (and then delete) something entered in the app.
+create table if not exists public.api_created (
+  key_id bigint not null references public.api_keys(id) on delete cascade,
+  tx_id  text not null,
+  primary key (key_id, tx_id)
+);
+alter table public.api_created enable row level security;
+
 -- Read the key owner's books. Null if the key is unknown or revoked.
 create or replace function public.api_load(api_key text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare owner uuid; result jsonb;
+declare owner uuid; kid bigint; result jsonb;
 begin
   update public.api_keys set last_used_at = now()
    where key_hash = encode(sha256(convert_to(api_key, 'UTF8')), 'hex')
-   returning owner_id into owner;
+   returning owner_id, id into owner, kid;
   if owner is null then return null; end if;
-  select jsonb_build_object('data', to_jsonb(f.data), 'stamp', f.updated_at::text) into result
+  select jsonb_build_object('data', to_jsonb(f.data), 'stamp', f.updated_at::text,
+    'created', (select coalesce(jsonb_agg(c.tx_id), '[]') from public.api_created c where c.key_id = kid)) into result
     from public.finance_data f where f.user_id::text = owner::text;
   return result;
 end $$;
@@ -59,8 +69,12 @@ begin
   if not found or old_row.stamp <> expected_stamp then return false; end if;
   old_data := to_jsonb(old_row.data);
 
-  if exists (select public.api_ids(old_data) except all select public.api_ids(new_data)) then
-    raise exception 'the api cannot delete anything';
+  if exists (
+    select 1 from (select public.api_ids(old_data) except all select public.api_ids(new_data)) as gone(ref)
+    where not (gone.ref like 'tx:%' and exists (
+      select 1 from public.api_created c where c.key_id = k.id and c.tx_id = substr(gone.ref, 4)))
+  ) then
+    raise exception 'this key can only delete transactions it created';
   end if;
   if (old_data - 'banks' - 'investments' - 'tags') is distinct from (new_data - 'banks' - 'investments' - 'tags')
      or not coalesce(new_data->'tags', '[]') @> coalesce(old_data->'tags', '[]') then
@@ -68,6 +82,11 @@ begin
   end if;
 
   update public.finance_data set data = new_data, updated_at = now() where user_id::text = k.owner_id::text;
+  insert into public.api_created (key_id, tx_id)
+  select k.id, substr(added.ref, 4)
+    from (select public.api_ids(new_data) except select public.api_ids(old_data)) as added(ref)
+   where added.ref like 'tx:%'
+  on conflict do nothing;
   insert into public.finance_history (owner_id, actor_email, before_data, after_data)
   values (k.owner_id::text, 'API key "' || k.name || '"', old_data, new_data);
   delete from public.finance_history h where h.owner_id = k.owner_id::text and h.id not in (

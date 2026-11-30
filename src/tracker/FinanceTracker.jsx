@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useId } from "react";
 import { loadData, saveData, saveLocalNow, refreshFromRemote, syncWhenOnline } from "../db";
 import { merge3 } from "../merge";
-import { UNALLOC_ID, r2, addTransaction, updateTransaction, setHoldingValue } from "../ledger.mjs";
+import { UNALLOC_ID, r2, addTransaction, updateTransaction, setHoldingValue, makeTransfer, monthSpend, daysLeft } from "../ledger.mjs";
 import ApiKeysCard from "../ApiKeysCard";
 import AssistantsCard from "../AssistantsCard";
 import { ASSISTANTS_ON } from "../access";
@@ -17,7 +17,7 @@ const CURRENCY_LIST = Object.keys(CURRENCY_SYMBOLS);
 const INVESTMENT_BUCKETS = ["Stocks","ETF","Crypto","Artwork","Watches","Real Estate","Companies","Bonds","Other"];
 const BUCKET_ICONS = { Stocks:"📈", ETF:"📊", Crypto:"🪙", Artwork:"🖼️", Watches:"⌚", "Real Estate":"🏠", Companies:"🏢", Bonds:"📜", Other:"📦" };
 function bucketColor(bucket){ const idx=INVESTMENT_BUCKETS.indexOf(bucket); return COLORS_LIST[Math.max(0,idx)%COLORS_LIST.length]; }
-const VERSION = "v5.24.0";
+const VERSION = "v5.25.0";
 
 function sym(c){ return CURRENCY_SYMBOLS[c]||(c?c+" ":""); }
 const fmtNum = n => Number(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -267,15 +267,8 @@ function makeBank(name,currency,balance,color){
   return{id:Date.now(),name,currency,color:color||null,balance,envelopes:[{id:UNALLOC_ID,name:"Unallocated",emoji:"📂",balance,transactions:[],isUnalloc:true}]};
 }
 function bankTotal(bank){return(bank.envelopes||[]).reduce((s,e)=>s+e.balance,0);}
-function envelopeMonthSpend(env){
-  const monthKey=localDateStr().slice(0,7);
-  return(env.transactions||[]).filter(t=>t.type==="expense"&&!t.excludeFromBudget&&t.date&&t.date.slice(0,7)===monthKey).reduce((s,t)=>s+t.amount,0);
-}
-function daysLeftInMonth(){
-  const now=new Date();
-  const lastDay=new Date(now.getFullYear(),now.getMonth()+1,0).getDate();
-  return lastDay-now.getDate()+1;
-}
+function envelopeMonthSpend(env){ return monthSpend(env,localDateStr().slice(0,7)); }
+function daysLeftInMonth(){ const today=localDateStr(); return daysLeft(today.slice(0,7),today); }
 
 function AddTxModal({envName,tx,setTx,tags,color,onAdd,onClose}){
   const[err,setErr]=useState("");
@@ -322,6 +315,7 @@ function TxEditModal({tx,tags,onSave,onClose}){
         <input type="checkbox" checked={!form.excludeFromBudget} onChange={e=>setForm(f=>{const n={...f};if(e.target.checked)delete n.excludeFromBudget;else n.excludeFromBudget=true;return n;})}/>
         <span>Count this against the envelope's monthly budget</span>
       </label>}
+      {tx.transferId&&<div style={{fontSize:12,color:T.subtext,marginBottom:12}}>🔗 One side of a linked transfer. Editing it doesn't change the other side.</div>}
       <Btn color="#3B82F6" onClick={submit} style={{width:"100%"}}>Save Changes</Btn>
     </Modal>
   );
@@ -640,24 +634,8 @@ function BanksSection({banks,setBanks,tags,focusBank,clearFocusBank}){
       toast("success","Transfer recorded.");
       return;
     }
-    const totalDeducted=amt+fee;
-    const srcBankId=transferBank.id;
-    const destBankId=destBank.id;
-    const srcTx={id:Date.now(),type:"expense",desc:`Transfer to ${destBank.name}${isCross?` · ${sym(destCurrency)}${fmtNum(received)} received`:""}${fee?` · ${sym(srcCurrency)}${fmtNum(fee)} fee`:""}`,amount:totalDeducted,tag:"Transfer",note:"",date,...(excludeFromBudget?{excludeFromBudget:true}:{})};
-    const destTx={id:Date.now()+1,type:"income",desc:`Transfer from ${transferBank.name}${isCross?` · ${sym(srcCurrency)}${fmtNum(amt)} sent`:""}`,amount:received,tag:"Transfer",note:"",date};
-    const sameBank=String(srcBankId)===String(destBankId);
-    setBanks(bs=>bs.map(b=>{
-      if(sameBank&&String(b.id)===String(srcBankId)){
-        return{...b,balance:r2(b.balance-totalDeducted+received),envelopes:b.envelopes.map(e=>{
-          if(String(e.id)===String(srcEnv.id))return{...e,balance:r2(e.balance-totalDeducted),transactions:[srcTx,...e.transactions]};
-          if(String(e.id)===String(destEnv.id))return{...e,balance:r2(e.balance+received),transactions:[destTx,...e.transactions]};
-          return e;
-        })};
-      }
-      if(!sameBank&&String(b.id)===String(srcBankId))return{...b,balance:r2(b.balance-totalDeducted),envelopes:b.envelopes.map(e=>String(e.id)===String(srcEnv.id)?{...e,balance:r2(e.balance-totalDeducted),transactions:[srcTx,...e.transactions]}:e)};
-      if(!sameBank&&String(b.id)===String(destBankId))return{...b,balance:r2(b.balance+received),envelopes:b.envelopes.map(e=>String(e.id)===String(destEnv.id)?{...e,balance:r2(e.balance+received),transactions:[destTx,...e.transactions]}:e)};
-      return b;
-    }));
+    const from={bankId:transferBank.id,envId:srcEnv.id},to={bankId:destBank.id,envId:destEnv.id};
+    setBanks(bs=>makeTransfer(bs,{from,to,amount:amt,received,fee,date,countInBudget:!excludeFromBudget}).banks);
     setTransferBank(null);
     toast("success","Transfer recorded.");
   };

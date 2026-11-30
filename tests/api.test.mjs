@@ -14,12 +14,14 @@ const fresh = () => ({
   investments: [{ id: 5, name: "Broker", bucket: "Stocks", items: [{ id: 55, name: "X", currency: "USD", value: 10, history: [] }] }],
 });
 function setup() {
-  const s = { doc: fresh(), stamp: 0, saves: 0, conflictOnce: null };
+  const s = { doc: fresh(), created: new Set(), stamp: 0, saves: 0, conflictOnce: null };
   s.store = {
-    load: async k => k === KEY ? { data: structuredClone(s.doc), stamp: s.stamp } : null,
+    load: async k => k === KEY ? { data: structuredClone(s.doc), stamp: s.stamp, created: [...s.created] } : null,
     save: async (k, d, stamp) => {
       if (s.conflictOnce) { s.conflictOnce(); s.conflictOnce = null; s.stamp++; }
       if (stamp !== s.stamp) return false;
+      const ids = doc => doc.banks.flatMap(b => b.envelopes.flatMap(e => e.transactions.map(t => String(t.id))));
+      const before = new Set(ids(s.doc)); ids(d).filter(i => !before.has(i)).forEach(i => s.created.add(i));
       s.doc = d; s.stamp++; s.saves++; return true;
     },
   };
@@ -88,10 +90,11 @@ test("updates a holding value with history", async () => {
   assert.deepEqual([it.value, it.history.length], [12.5, 1]);
   assert.equal((await s.call("POST", "/holdings/55/value", { value: -1 })).status, 400);
 });
-test("no delete endpoints", async () => {
+test("only transactions can be deleted", async () => {
   const s = setup();
-  assert.equal((await s.call("DELETE", "/transactions/100")).status, 405);
+  assert.equal((await s.call("DELETE", "/transactions")).status, 405);
   assert.equal((await s.call("DELETE", "/accounts")).status, 405);
+  assert.equal((await s.call("DELETE", "/envelopes/11")).status, 405);
 });
 test("redoes the write on top of a concurrent change", async () => {
   const s = setup();
@@ -99,4 +102,64 @@ test("redoes the write on top of a concurrent change", async () => {
   await s.call("POST", "/transactions", row());
   assert.equal(food(s).transactions.length, 3);
   assert.equal(food(s).balance, 378.9);
+});
+
+const total = s => s.doc.banks[0].balance;
+test("deletes only what the key created", async () => {
+  const s = setup();
+  assert.equal((await s.call("DELETE", "/transactions/100")).status, 403);
+  const id = (await s.call("POST", "/transactions", row())).body.created[0].id;
+  assert.equal((await s.call("DELETE", `/transactions/${id}`)).status, 200);
+  assert.deepEqual([food(s).balance, total(s), food(s).transactions.length], [400, 1000, 1]);
+});
+const xfer = (extra = {}) => ({ from_account_id: 1, from_envelope_id: 11, to_account_id: 2, date: "2026-12-02", from_amount: 100, to_amount: 2.4, fee: 5, external_id: "t1", ...extra });
+test("cross-currency transfer links both sides, dedupes, and deletes as a pair", async () => {
+  const s = setup();
+  const r = await s.call("POST", "/transfers", xfer());
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const t = r.body.created[0];
+  assert.deepEqual([t.from_amount, t.fee, t.to_amount, t.rate], [100, 5, 2.4, 0.024]);
+  assert.deepEqual([food(s).balance, total(s), s.doc.banks[1].balance], [295, 895, 12.4]);
+  assert.equal((await s.call("POST", "/transfers", xfer())).body.skipped.length, 1);
+  assert.equal((await s.call("GET", "/transfers?from=2026-12-01")).body.transfers.length, 1);
+  const seen = (await s.call("GET", "/transactions?account=2")).body.transactions[0];
+  assert.equal(seen.linked.id, t.from.id);
+  assert.equal((await s.call("GET", "/budgets?month=2026-12&today=2026-12-10")).body.budgets[0].spent, 0);
+  assert.equal((await s.call("DELETE", `/transactions/${t.to.id}`)).body.deleted.length, 2);
+  assert.deepEqual([food(s).balance, total(s), s.doc.banks[1].balance], [400, 1000, 10]);
+});
+test("transfer validation", async () => {
+  const s = setup();
+  for (const x of [{ to_amount: undefined }, { from_amount: 1000 }, { rate: 5 }, { to_account_id: 1, to_envelope_id: 11, to_amount: 100 }, { fee: -1 }, { bogus: 1 }]) {
+    const body = JSON.parse(JSON.stringify(xfer(x)));
+    assert.equal((await s.call("POST", "/transfers", body)).status, 400, JSON.stringify(x));
+  }
+  assert.equal(s.saves, 0);
+});
+test("envelope move keeps the account balance", async () => {
+  const s = setup();
+  const r = await s.call("POST", "/envelopes/move", { account_id: 1, from_envelope_id: "__unallocated__", to_envelope_id: 11, amount: 100, date: "2026-12-02" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.deepEqual([s.doc.banks[0].envelopes[0].balance, food(s).balance, total(s)], [500, 500, 1000]);
+});
+test("budgets and goals", async () => {
+  const s = setup();
+  assert.equal((await s.call("PATCH", "/envelopes/11", { goal: 800 })).status, 200);
+  const r = (await s.call("GET", "/budgets?month=2026-11&today=2026-11-30")).body;
+  assert.deepEqual([r.budgets[0].spent, r.budgets[0].remaining, r.budgets[0].days_left, r.budgets[0].per_day], [50, 450, 1, 450]);
+  assert.equal(r.goals[0].percent, 50);
+  assert.equal((await s.call("PATCH", "/envelopes/11", { budget: null })).body.envelope.budget, null);
+  assert.equal((await s.call("PATCH", "/envelopes/__unallocated__", { budget: 5 })).status, 400);
+  assert.equal((await s.call("GET", "/budgets?month=2026-13")).status, 400);
+});
+test("tags, strict_tags, and all-or-nothing bulk patch", async () => {
+  const s = setup();
+  assert.deepEqual((await s.call("GET", "/tags")).body.tags, ["Food"]);
+  assert.equal((await s.call("POST", "/transactions", { ...row({ tag: "Nope" }), strict_tags: true })).status, 400);
+  assert.equal((await s.call("POST", "/transactions?strict_tags=true", [row({ tag: "Nope" })])).status, 400);
+  assert.equal((await s.call("PATCH", "/transactions/100", { tag: "Nope", strict_tags: true })).status, 400);
+  const bad = await s.call("PATCH", "/transactions", [{ id: 100, payee: "Changed" }, { id: 999, tag: "Food" }]);
+  assert.deepEqual([bad.status, bad.body.index, s.saves], [404, 1, 0]);
+  const ok = await s.call("PATCH", "/transactions", { strict_tags: true, transactions: [{ id: 100, payee: "Changed", amount: -60 }] });
+  assert.deepEqual([ok.status, ok.body.updated[0].payee, food(s).balance], [200, "Changed", 390]);
 });

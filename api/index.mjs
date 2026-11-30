@@ -9,7 +9,7 @@ const store = {
   async load(key) {
     const { data, error } = await supabase.rpc("api_load", { api_key: key });
     if (error) throw error;
-    return data ? { data: data.data, stamp: data.stamp } : null;
+    return data ? { data: data.data, stamp: data.stamp, created: data.created || [] } : null;
   },
   async save(key, doc, stamp) {
     const { data, error } = await supabase.rpc("api_save", { api_key: key, new_data: doc, expected_stamp: stamp });
