@@ -1,9 +1,8 @@
-// Assistant access. Everything here is inert unless VITE_ASSISTANTS=on, so the
-// feature stays switched off until the database and email setup are done.
+// Assistant access. On by default; set VITE_ASSISTANTS=off to hide it all.
 // Real protection lives in the database rules (supabase/assistants.sql).
 import { supabase } from "./db";
 
-export const ASSISTANTS_ON = import.meta.env.VITE_ASSISTANTS === "on";
+export const ASSISTANTS_ON = import.meta.env.VITE_ASSISTANTS !== "off";
 export const MIN_PASSWORD = 12;
 export const isPasswordUser = u => u?.app_metadata?.provider === "email";
 
