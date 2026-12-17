@@ -218,6 +218,69 @@ curl -X POST https://www.acountee.com/api/holdings/1700000000100/value \
   -d '{"value":2550.25}'
 ```
 
+## Dividends, holdings, receivables, recurring
+
+`PATCH /transactions/:id` (and the bulk form) also accepts `note`. `PATCH /envelopes/:id` also accepts `goal_due` (`YYYY-MM-DD` or `null`).
+These endpoints need the latest `supabase/api.sql`.
+
+The examples use `API=https://www.acountee.com/api` and `AUTH="Authorization: Bearer $ACOUNTEE_KEY"`.
+
+### POST /holdings/:id/dividends
+
+`date`, `amount`, `currency` required; `note`, `external_id` optional. It is a record only: no account balance changes (add a transaction for the cash).
+Dividends appear under `holdings[].dividends` in `GET /accounts`.
+
+```bash
+curl -X POST $API/holdings/1700000000100/dividends -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"date":"2026-12-15","amount":12.4,"currency":"USD","note":"Q4","external_id":"div-991"}'
+```
+
+### PATCH /holdings/:id
+
+Updates `value` (same as `POST /holdings/:id/value`). `currency`, if sent, must match.
+
+```bash
+curl -X PATCH $API/holdings/1700000000100 -H "$AUTH" -H "Content-Type: application/json" -d '{"value":2600}'
+```
+
+### GET / POST / PATCH /receivables
+
+Money owed to you. `who`, `amount`, `currency` required; `due`, `note`, `external_id` optional. `status` is `open` (default), `partial`, `paid` or `cancelled`.
+For a part payment, set `partial` and lower `amount` to what is still owed. It does not change any balance.
+
+```bash
+curl "$API/receivables?status=open" -H "$AUTH"
+curl -X POST $API/receivables -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"who":"Sam","amount":5000,"currency":"PHP","due":"2027-01-15","note":"Flights"}'
+curl -X PATCH $API/receivables/1796083200000 -H "$AUTH" -H "Content-Type: application/json" -d '{"status":"paid"}'
+```
+
+### GET / POST / PATCH /recurring
+
+`name`, `account_id`, `amount` (negative = paid out, positive = received), `day` (1-31) required; `envelope_id` defaults to Unallocated; `since` (`YYYY-MM`) defaults to this month.
+Stop one with `{"active": false}`.
+
+```bash
+curl -X POST $API/recurring -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"name":"Netflix","account_id":1700000000001,"amount":-549,"day":15}'
+curl -X PATCH $API/recurring/1796083200000 -H "$AUTH" -H "Content-Type: application/json" -d '{"day":16}'
+curl $API/recurring -H "$AUTH"
+```
+
+### GET /recurring/status?month=YYYY-MM
+
+Each item is `received` / `paid`, `upcoming`, or `missing` (due day has passed). It is matched by a transaction that month in the same account and envelope,
+in the same direction, whose payee contains the item name or whose amount is within 1%. Transfers don't count.
+
+```bash
+curl "$API/recurring/status?month=2026-12" -H "$AUTH"
+```
+
+```json
+{ "month": "2026-12", "today": "2026-12-17", "items": [
+  { "id": 1796083200000, "name": "Netflix", "amount": -549, "currency": "PHP", "due": "2026-12-15", "status": "missing", "transaction_id": null } ] }
+```
+
 ## Setup (once)
 
 Run `supabase/api.sql` in the Supabase SQL Editor (after `supabase/assistants.sql`), then deploy. Run it again after upgrading; deleting needs the latest version.

@@ -84,3 +84,30 @@ export function budgetStatus(env, month, today) {
   const spent = r2(monthSpend(env, month)), remaining = r2(env.budget - spent), days = daysLeft(month, today);
   return { limit: env.budget, spent, remaining, days_left: days, per_day: remaining >= 0 && days > 0 ? r2(remaining / days) : null };
 }
+
+// ── Recurring items ──
+// An item is met in a month by one transaction in its account and envelope,
+// going the same direction, whose payee contains the item's name or whose
+// amount is within 1%. Each transaction can satisfy only one item.
+export function recurringStatus(banks, items, month, today) {
+  const used = new Set();
+  const [y, m] = month.split("-").map(Number);
+  const length = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return (items || []).filter(r => r.active !== false && (!r.since || month >= r.since)).map(r => {
+    const bank = banks.find(b => same(b.id, r.accountId));
+    const env = bank?.envelopes.find(e => same(e.id, r.envelopeId));
+    const candidates = (env?.transactions || []).filter(t => !used.has(t) && !t.transferId && t.date?.slice(0, 7) === month && (t.type === "income") === (r.amount > 0));
+    const name = r.name.toLowerCase();
+    const hit = candidates.find(t => (t.desc || "").toLowerCase().includes(name))
+      || candidates.find(t => Math.abs(t.amount - Math.abs(r.amount)) <= Math.abs(r.amount) * 0.01);
+    if (hit) used.add(hit);
+    const due = `${month}-${String(Math.min(r.day, length)).padStart(2, "0")}`;
+    return {
+      id: r.id, name: r.name, account_id: r.accountId, account: bank?.name ?? null, envelope_id: r.envelopeId, envelope: env?.name ?? null,
+      amount: r.amount, currency: bank?.currency ?? null, day: r.day, due,
+      status: hit ? (r.amount > 0 ? "received" : "paid") : today > due ? "missing" : "upcoming",
+      transaction_id: hit?.id ?? null,
+    };
+  });
+}
+export const OPEN_RECEIVABLE = r => r.status === "open" || r.status === "partial";

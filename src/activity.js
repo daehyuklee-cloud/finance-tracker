@@ -33,8 +33,21 @@ export function describeChanges(before, after) {
   envs(after).forEach(({ e, bank }, k) => {
     const old = was.get(k)?.e;
     if (!old) return;
-    const detail = ["budget", "goal"].filter(f => (old[f] ?? null) !== (e[f] ?? null)).map(f => `${f}: ${old[f] ?? "none"} → ${e[f] ?? "none"}`);
+    const detail = ["budget", "goal", "goalDue"].filter(f => (old[f] ?? null) !== (e[f] ?? null)).map(f => `${f}: ${old[f] ?? "none"} → ${e[f] ?? "none"}`);
     if (detail.length) out.push({ kind: "changed", other: `envelope ${e.name}`, bank, detail: detail.join(", ") });
   });
+  const list = (d, k) => new Map((d?.[k] || []).map(x => [String(x.id), x]));
+  [["receivables", "who", "money owed by"], ["recurring", "name", "recurring item"]].forEach(([key, field, label]) => {
+    const a2 = list(before, key);
+    list(after, key).forEach((v, id) => {
+      const old = a2.get(id);
+      if (!old) out.push({ kind: "added", other: `${label} ${v[field]}` });
+      else if (JSON.stringify(old) !== JSON.stringify(v)) out.push({ kind: "changed", other: `${label} ${v[field]}`,
+        detail: Object.keys(v).filter(f => JSON.stringify(old[f]) !== JSON.stringify(v[f])).map(f => `${f}: ${old[f] ?? "none"} → ${v[f] ?? "none"}`).join(", ") });
+    });
+  });
+  const divs = d => new Map((d?.investments || []).flatMap(i => (i.items || []).flatMap(it => (it.dividends || []).map(v => [`${it.id}:${v.id}`, { v, name: it.name }]))));
+  const hadDiv = divs(before);
+  divs(after).forEach(({ v, name }, k) => { if (!hadDiv.has(k)) out.push({ kind: "added", other: `dividend for ${name}`, detail: `${v.currency} ${v.amount} on ${v.date}` }); });
   return out;
 }

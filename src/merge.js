@@ -87,8 +87,14 @@ function mergeBank(b, l, r) {
   return { ...mergeFields(b, l, r, ["envelopes", "balance"]), balance, envelopes };
 }
 
+function mergeHolding(b, l, r) {
+  const out = { ...mergeFields(b, l, r, ["dividends"]) };
+  if (l.dividends || r.dividends) out.dividends = mergeList(b?.dividends, l.dividends, r.dividends, keepLocal, "end");
+  return out;
+}
+
 function mergeInvestment(b, l, r) {
-  const items = mergeList(b?.items, l.items, r.items, keepLocal, "end");
+  const items = mergeList(b?.items, l.items, r.items, mergeHolding, "end");
   return { ...mergeFields(b, l, r, ["items"]), items };
 }
 
@@ -97,6 +103,7 @@ const listOfIds = v => Array.isArray(v) && v.every(x => x && typeof x === "objec
 function mergeValue(key, b, l, r) {
   if (key === "banks" && Array.isArray(l) && Array.isArray(r)) return mergeList(b, l, r, mergeBank, "end");
   if (key === "investments" && Array.isArray(l) && Array.isArray(r)) return mergeList(b, l, r, mergeInvestment, "end");
+  if ((key === "receivables" || key === "recurring") && Array.isArray(l) && Array.isArray(r)) return mergeList(b, l, r, keepLocal, "end");
   if (key === "notes" && listOfIds(l) && listOfIds(r) && (b === undefined || listOfIds(b))) return mergeList(b, l, r, keepLocal, "end");
   if (key === "tags" && Array.isArray(l) && Array.isArray(r)) {
     const deletedHere = asList(b).filter(t => !l.includes(t));
@@ -111,6 +118,7 @@ export function merge3(base, local, remote) {
   for (const k of new Set([...Object.keys(local || {}), ...Object.keys(remote || {})])) {
     const l = local?.[k], r = remote?.[k];
     let v;
+    if (l === undefined) { if (r !== undefined) out[k] = r; continue; } // missing is never a deletion
     if (!hasBase || !(k in base)) {
       v = l === undefined ? r : r === undefined ? l : mergeValue(k, undefined, l, r);
     } else {

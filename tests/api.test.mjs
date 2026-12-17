@@ -163,3 +163,36 @@ test("tags, strict_tags, and all-or-nothing bulk patch", async () => {
   const ok = await s.call("PATCH", "/transactions", { strict_tags: true, transactions: [{ id: 100, payee: "Changed", amount: -60 }] });
   assert.deepEqual([ok.status, ok.body.updated[0].payee, food(s).balance], [200, "Changed", 390]);
 });
+
+test("dividends and holding patch", async () => {
+  const s = setup();
+  const d = { date: "2026-12-01", amount: 3.5, currency: "USD", external_id: "d1" };
+  assert.equal((await s.call("POST", "/holdings/55/dividends", d)).status, 201);
+  assert.equal((await s.call("POST", "/holdings/55/dividends", d)).body.skipped.length, 1);
+  assert.equal((await s.call("PATCH", "/holdings/55", { value: 20 })).status, 200);
+  const h = (await s.call("GET", "/accounts")).body.holdings[0];
+  assert.deepEqual([h.value, h.dividends.length], [20, 1]);
+});
+test("receivables", async () => {
+  const s = setup();
+  const r = await s.call("POST", "/receivables", { who: "Sam", amount: 500, currency: "PHP", due: "2026-12-20" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  assert.equal((await s.call("PATCH", `/receivables/${r.body.created[0].id}`, { status: "paid" })).body.receivable.status, "paid");
+  assert.equal((await s.call("GET", "/receivables?status=open")).body.receivables.length, 0);
+  assert.equal((await s.call("POST", "/receivables", { who: "x", amount: -1, currency: "PHP" })).status, 400);
+});
+test("recurring items: upcoming, missing, then paid", async () => {
+  const s = setup();
+  const r = await s.call("POST", "/recurring", { name: "Netflix", account_id: 1, envelope_id: 11, amount: -549, day: 15, since: "2026-12" });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const status = async today => (await s.call("GET", `/recurring/status?month=2026-12&today=${today}`)).body.items[0].status;
+  assert.equal(await status("2026-12-10"), "upcoming");
+  assert.equal(await status("2026-12-16"), "missing");
+  await s.call("POST", "/transactions", row({ payee: "NETFLIX.COM", amount: -549, date: "2026-12-14" }));
+  assert.equal(await status("2026-12-16"), "paid");
+});
+test("goal due date and note patch", async () => {
+  const s = setup();
+  assert.equal((await s.call("PATCH", "/envelopes/11", { goal: 1000, goal_due: "2027-01-31" })).body.envelope.goal_due, "2027-01-31");
+  assert.equal((await s.call("PATCH", "/transactions/100", { note: "hi" })).body.transaction.note, "hi");
+});

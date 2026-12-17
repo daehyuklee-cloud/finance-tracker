@@ -55,6 +55,13 @@ language sql immutable set search_path = '' as $$
   union all
   select 'item:' || (i->>'id') || ':' || (it->>'id') from jsonb_array_elements(coalesce(d->'investments', '[]')) i,
     jsonb_array_elements(coalesce(i->'items', '[]')) it
+  union all
+  select 'div:' || (it->>'id') || ':' || (v->>'id') from jsonb_array_elements(coalesce(d->'investments', '[]')) i,
+    jsonb_array_elements(coalesce(i->'items', '[]')) it, jsonb_array_elements(coalesce(it->'dividends', '[]')) v
+  union all
+  select 'recv:' || (x->>'id') from jsonb_array_elements(coalesce(d->'receivables', '[]')) x
+  union all
+  select 'rec:' || (x->>'id') from jsonb_array_elements(coalesce(d->'recurring', '[]')) x
 $$;
 
 -- Save if nothing changed since api_load. Returns false on a conflict.
@@ -76,7 +83,7 @@ begin
   ) then
     raise exception 'this key can only delete transactions it created';
   end if;
-  if (old_data - 'banks' - 'investments' - 'tags') is distinct from (new_data - 'banks' - 'investments' - 'tags')
+  if (old_data - '{banks,investments,tags,receivables,recurring}'::text[]) is distinct from (new_data - '{banks,investments,tags,receivables,recurring}'::text[])
      or not coalesce(new_data->'tags', '[]') @> coalesce(old_data->'tags', '[]') then
     raise exception 'the api cannot change settings, notes or remove tags';
   end if;

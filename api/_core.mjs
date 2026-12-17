@@ -1,6 +1,6 @@
 // REST API logic. Storage is injected so it can be tested without a database.
 // The only delete is for transactions the calling key created itself.
-import { UNALLOC_ID, r2, signedAmount, addTransaction, updateTransaction, setHoldingValue, removeTransaction, makeTransfer, budgetStatus } from "../src/ledger.mjs";
+import { UNALLOC_ID, r2, signedAmount, addTransaction, updateTransaction, setHoldingValue, removeTransaction, makeTransfer, budgetStatus, recurringStatus } from "../src/ledger.mjs";
 
 const MAX_BATCH = 200;
 class ApiError extends Error { constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; } }
@@ -56,14 +56,16 @@ const withTags = (doc, tags) => {
   return fresh.length && Array.isArray(doc.tags) ? { ...doc, tags: [...doc.tags, ...fresh] } : doc;
 };
 
+const dividendView = d => ({ id: d.id, date: d.date, amount: d.amount, currency: d.currency, note: d.note || "", external_id: d.externalId ?? null });
 function getAccounts(doc) {
   return {
     accounts: (doc.banks || []).map(b => ({
       id: b.id, name: b.name, currency: b.currency, balance: r2(b.envelopes.reduce((s, e) => s + e.balance, 0)),
-      envelopes: b.envelopes.map(e => ({ id: e.id, name: e.name, balance: r2(e.balance), budget: e.budget ?? null, goal: e.goal ?? null })),
+      envelopes: b.envelopes.map(e => ({ id: e.id, name: e.name, balance: r2(e.balance), budget: e.budget ?? null, goal: e.goal ?? null, goal_due: e.goalDue ?? null })),
     })),
     holdings: (doc.investments || []).flatMap(i => (i.items || []).map(it => ({
       id: it.id, name: it.name, investment: i.name, bucket: i.bucket, currency: it.currency, value: it.value,
+      dividends: (it.dividends || []).map(dividendView),
     }))),
   };
 }
@@ -118,13 +120,14 @@ function addTransactions(doc, query, body) {
 
 function applyPatch(doc, id, fields, strict) {
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) throw bad("send a JSON object");
-  const allowed = ["tag", "envelope_id", "account_id", "payee", "amount", "type", "date"];
+  const allowed = ["tag", "envelope_id", "account_id", "payee", "amount", "type", "date", "note"];
   const unknown = Object.keys(fields).filter(k => !allowed.includes(k));
   if (unknown.length) throw bad(`cannot change: ${unknown.join(", ")}`);
   if (!Object.keys(fields).length) throw bad("nothing to change");
   const { bank, env, tx } = findOne(doc, id);
   const updated = { ...tx };
   if (fields.payee !== undefined) { updated.desc = text(fields.payee, "payee"); if (!updated.desc) throw bad("payee cannot be empty"); }
+  if (fields.note !== undefined) updated.note = text(fields.note, "note", 1000);
   if (fields.tag !== undefined) {
     updated.tag = text(fields.tag, "tag", 60);
     if (strict && unknownTag(doc, updated.tag)) throw bad(`unknown tag: ${updated.tag}`);
@@ -274,8 +277,8 @@ function moveBetweenEnvelopes(doc, body) {
 }
 
 function patchEnvelope(doc, id, body) {
-  onlyFields(body, ["account_id", "budget", "goal"]);
-  if (body.budget === undefined && body.goal === undefined) throw bad("send budget and/or goal");
+  onlyFields(body, ["account_id", "budget", "goal", "goal_due"]);
+  if (body.budget === undefined && body.goal === undefined && body.goal_due === undefined) throw bad("send budget, goal and/or goal_due");
   if (same(id, UNALLOC_ID)) throw bad("Unallocated cannot have a budget or goal");
   const matches = (doc.banks || []).filter(b => body.account_id === undefined || same(b.id, body.account_id))
     .flatMap(bank => bank.envelopes.filter(e => same(e.id, id)).map(env => ({ bank, env })));
@@ -284,14 +287,20 @@ function patchEnvelope(doc, id, body) {
   const { bank, env } = matches[0];
   const changes = {};
   for (const k of ["budget", "goal"]) if (body[k] !== undefined) changes[k] = body[k] === null || body[k] === 0 ? null : positive(body[k], k);
+  if (body.goal_due !== undefined) {
+    if (body.goal_due !== null && !isDate(body.goal_due)) throw bad("goal_due must be YYYY-MM-DD or null");
+    changes.goalDue = body.goal_due;
+  }
   const updated = { ...env, ...changes };
   const banks = doc.banks.map(b => b !== bank ? b : { ...b, envelopes: b.envelopes.map(e => e !== env ? e : updated) });
-  return { doc: { ...doc, banks }, body: { envelope: { id: env.id, account_id: bank.id, name: env.name, budget: updated.budget ?? null, goal: updated.goal ?? null } } };
+  return { doc: { ...doc, banks }, body: { envelope: { id: env.id, account_id: bank.id, name: env.name, budget: updated.budget ?? null, goal: updated.goal ?? null, goal_due: updated.goalDue ?? null } } };
 }
+
+const todayUtc8 = () => new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
 
 // "Today" defaults to UTC+8 (Manila / Singapore), since the server runs on UTC.
 function getBudgets(doc, query) {
-  const today = query.today || new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+  const today = query.today || todayUtc8();
   if (!isDate(today)) throw bad("today must be YYYY-MM-DD");
   const month = query.month || today.slice(0, 7);
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw bad("month must be YYYY-MM");
@@ -300,7 +309,7 @@ function getBudgets(doc, query) {
     if (env.id === UNALLOC_ID) continue;
     const who = { account_id: bank.id, account: bank.name, envelope_id: env.id, envelope: env.name, currency: bank.currency };
     if (env.budget > 0) budgets.push({ ...who, ...budgetStatus(env, month, today) });
-    if (env.goal > 0) goals.push({ ...who, target: env.goal, current: r2(env.balance), percent: Math.max(0, Math.min(100, Math.round((env.balance / env.goal) * 100))) });
+    if (env.goal > 0) goals.push({ ...who, due: env.goalDue ?? null, target: env.goal, current: r2(env.balance), percent: Math.max(0, Math.min(100, Math.round((env.balance / env.goal) * 100))) });
   }
   return { month, today, budgets, goals };
 }
@@ -317,6 +326,110 @@ function postHoldingValue(doc, id, body) {
     doc: { ...doc, investments: setHoldingValue(doc.investments, inv.id, it.id, value) },
     body: { holding: { id: it.id, name: it.name, currency: it.currency, value } },
   };
+}
+
+const newId = list => { const ids = new Set(list.map(x => String(x.id))); let id = Date.now(); while (ids.has(String(id))) id++; return id; };
+const currencyCode = v => { if (typeof v !== "string" || !/^[A-Z]{3}$/.test(v)) throw bad("currency must be a 3-letter code like PHP"); return v; };
+const dateOrNull = (v, name) => { if (v !== null && !isDate(v)) throw bad(`${name} must be YYYY-MM-DD or null`); return v; };
+const byId = (list, id, what) => { const hit = list.filter(x => same(x.id, id)); if (!hit.length) throw new ApiError(404, `${what} not found`); return hit[0]; };
+const externalOf = body => body.external_id == null ? null : text(body.external_id, "external_id");
+
+function postDividend(doc, id, body) {
+  onlyFields(body, ["date", "amount", "currency", "note", "external_id"]);
+  const matches = (doc.investments || []).flatMap(inv => (inv.items || []).filter(it => same(it.id, id)).map(it => ({ inv, it })));
+  if (!matches.length) throw new ApiError(404, "holding not found");
+  if (matches.length > 1) throw new ApiError(409, "more than one holding has this id; edit it in the app");
+  const { inv, it } = matches[0];
+  const list = it.dividends || [];
+  const externalId = externalOf(body);
+  const dupe = externalId && list.find(d => d.externalId === externalId);
+  if (dupe) return { body: { created: [], skipped: [{ external_id: externalId, id: dupe.id, reason: "duplicate" }] } };
+  if (!isDate(body.date)) throw bad("date must be YYYY-MM-DD");
+  const dividend = { id: newId(list), date: body.date, amount: positive(body.amount, "amount"), currency: currencyCode(body.currency),
+    note: optionalText(body.note, "note", 1000), ...(externalId ? { externalId } : {}) };
+  const investments = doc.investments.map(x => x !== inv ? x : { ...x, items: x.items.map(i => i !== it ? i : { ...i, dividends: [...list, dividend] }) });
+  return { doc: { ...doc, investments }, body: { created: [dividendView(dividend)], skipped: [] } };
+}
+
+function patchHolding(doc, id, body) {
+  onlyFields(body, ["value", "currency"]);
+  return postHoldingValue(doc, id, body);
+}
+
+const receivableView = r => ({ id: r.id, who: r.who, amount: r.amount, currency: r.currency, due: r.due ?? null, status: r.status, note: r.note || "", external_id: r.externalId ?? null });
+const STATUSES = ["open", "partial", "paid", "cancelled"];
+function receivableFields(body) {
+  const out = {};
+  if (body.who !== undefined) { out.who = text(body.who, "who"); if (!out.who) throw bad("who cannot be empty"); }
+  if (body.amount !== undefined) out.amount = positive(body.amount, "amount");
+  if (body.currency !== undefined) out.currency = currencyCode(body.currency);
+  if (body.due !== undefined) out.due = dateOrNull(body.due, "due");
+  if (body.status !== undefined) { if (!STATUSES.includes(body.status)) throw bad(`status must be one of ${STATUSES.join(", ")}`); out.status = body.status; }
+  if (body.note !== undefined) out.note = text(body.note, "note", 1000);
+  return out;
+}
+function getReceivables(doc, { status }) {
+  if (status && !STATUSES.includes(status)) throw bad(`status must be one of ${STATUSES.join(", ")}`);
+  return { receivables: (doc.receivables || []).filter(r => !status || r.status === status).map(receivableView) };
+}
+function postReceivable(doc, body) {
+  onlyFields(body, ["who", "amount", "currency", "due", "status", "note", "external_id"]);
+  const list = doc.receivables || [];
+  const externalId = externalOf(body);
+  const dupe = externalId && list.find(r => r.externalId === externalId);
+  if (dupe) return { body: { created: [], skipped: [{ external_id: externalId, id: dupe.id, reason: "duplicate" }] } };
+  for (const k of ["who", "amount", "currency"]) if (body[k] === undefined) throw bad(`${k} is required`);
+  const item = { id: newId(list), status: "open", due: null, note: "", ...receivableFields(body), ...(externalId ? { externalId } : {}) };
+  return { doc: { ...doc, receivables: [...list, item] }, body: { created: [receivableView(item)], skipped: [] } };
+}
+function patchReceivable(doc, id, body) {
+  onlyFields(body, ["who", "amount", "currency", "due", "status", "note"]);
+  if (!Object.keys(body).length) throw bad("nothing to change");
+  const item = byId(doc.receivables || [], id, "receivable");
+  const updated = { ...item, ...receivableFields(body) };
+  return { doc: { ...doc, receivables: doc.receivables.map(r => r === item ? updated : r) }, body: { receivable: receivableView(updated) } };
+}
+
+const recurringView = r => ({ id: r.id, name: r.name, account_id: r.accountId, envelope_id: r.envelopeId, amount: r.amount, day: r.day, active: r.active !== false, since: r.since });
+function recurringFields(doc, body, current) {
+  const out = {};
+  if (body.name !== undefined) { out.name = text(body.name, "name"); if (!out.name) throw bad("name cannot be empty"); }
+  if (body.amount !== undefined) {
+    if (typeof body.amount !== "number" || !Number.isFinite(body.amount) || !r2(body.amount)) throw bad("amount must be a non-zero number (negative = paid out)");
+    out.amount = r2(body.amount);
+  }
+  if (body.day !== undefined) { if (!Number.isInteger(body.day) || body.day < 1 || body.day > 31) throw bad("day must be a whole number from 1 to 31"); out.day = body.day; }
+  if (body.account_id !== undefined || body.envelope_id !== undefined) {
+    const { bank, env } = findTarget(doc.banks || [], body.account_id ?? current?.accountId, body.envelope_id);
+    out.accountId = bank.id; out.envelopeId = env.id;
+  }
+  if (body.active !== undefined) { if (typeof body.active !== "boolean") throw bad("active must be true or false"); out.active = body.active; }
+  return out;
+}
+function postRecurring(doc, body) {
+  onlyFields(body, ["name", "account_id", "envelope_id", "amount", "day", "since"]);
+  for (const k of ["name", "account_id", "amount", "day"]) if (body[k] === undefined) throw bad(`${k} is required`);
+  const list = doc.recurring || [];
+  const since = body.since ?? todayUtc8().slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(since)) throw bad("since must be YYYY-MM");
+  const fields = recurringFields(doc, body);
+  if (list.some(r => r.active !== false && r.name.toLowerCase() === fields.name.toLowerCase() && same(r.accountId, fields.accountId))) throw new ApiError(409, "an active recurring item with this name already exists for this account");
+  const item = { id: newId(list), active: true, since, ...fields };
+  return { doc: { ...doc, recurring: [...list, item] }, body: { created: [recurringView(item)] } };
+}
+function patchRecurring(doc, id, body) {
+  onlyFields(body, ["name", "account_id", "envelope_id", "amount", "day", "active"]);
+  if (!Object.keys(body).length) throw bad("nothing to change");
+  const item = byId(doc.recurring || [], id, "recurring item");
+  const updated = { ...item, ...recurringFields(doc, body, item) };
+  return { doc: { ...doc, recurring: doc.recurring.map(r => r === item ? updated : r) }, body: { recurring: recurringView(updated) } };
+}
+function getRecurringStatus(doc, query) {
+  const today = query.today || todayUtc8();
+  if (!isDate(today)) throw bad("today must be YYYY-MM-DD");
+  const month = query.month || today.slice(0, 7);
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw bad("month must be YYYY-MM");
+  return { month, today, items: recurringStatus(doc.banks || [], doc.recurring, month, today) };
 }
 
 function route(method, path) {
@@ -339,6 +452,13 @@ function route(method, path) {
   if (a === "envelopes" && b === "move" && !c) return { POST: (doc, q, body) => moveBetweenEnvelopes(doc, body) };
   if (a === "envelopes" && b && !c) return { PATCH: (doc, q, body) => patchEnvelope(doc, b, body) };
   if (a === "holdings" && b && c === "value") return { POST: (doc, q, body) => postHoldingValue(doc, b, body) };
+  if (a === "holdings" && b && c === "dividends") return { POST: (doc, q, body) => postDividend(doc, b, body) };
+  if (a === "holdings" && b && !c) return { PATCH: (doc, q, body) => patchHolding(doc, b, body) };
+  if (a === "receivables" && !b) return { ...read(getReceivables), POST: (doc, q, body) => postReceivable(doc, body) };
+  if (a === "receivables" && b && !c) return { PATCH: (doc, q, body) => patchReceivable(doc, b, body) };
+  if (a === "recurring" && !b) return { ...read(doc => ({ recurring: (doc.recurring || []).map(recurringView) })), POST: (doc, q, body) => postRecurring(doc, body) };
+  if (a === "recurring" && b === "status" && !c) return read(getRecurringStatus);
+  if (a === "recurring" && b && !c) return { PATCH: (doc, q, body) => patchRecurring(doc, b, body) };
   return null;
 }
 

@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useId } from "react";
 import { loadData, saveData, saveLocalNow, refreshFromRemote, syncWhenOnline } from "../db";
 import { merge3 } from "../merge";
-import { UNALLOC_ID, r2, addTransaction, updateTransaction, setHoldingValue, makeTransfer, monthSpend, daysLeft } from "../ledger.mjs";
+import { UNALLOC_ID, r2, addTransaction, updateTransaction, setHoldingValue, makeTransfer, monthSpend, daysLeft, recurringStatus, OPEN_RECEIVABLE } from "../ledger.mjs";
 import ApiKeysCard from "../ApiKeysCard";
 import AssistantsCard from "../AssistantsCard";
 import { ASSISTANTS_ON } from "../access";
@@ -17,7 +17,7 @@ const CURRENCY_LIST = Object.keys(CURRENCY_SYMBOLS);
 const INVESTMENT_BUCKETS = ["Stocks","ETF","Crypto","Artwork","Watches","Real Estate","Companies","Bonds","Other"];
 const BUCKET_ICONS = { Stocks:"📈", ETF:"📊", Crypto:"🪙", Artwork:"🖼️", Watches:"⌚", "Real Estate":"🏠", Companies:"🏢", Bonds:"📜", Other:"📦" };
 function bucketColor(bucket){ const idx=INVESTMENT_BUCKETS.indexOf(bucket); return COLORS_LIST[Math.max(0,idx)%COLORS_LIST.length]; }
-const VERSION = "v5.25.0";
+const VERSION = "v5.26.0";
 
 function sym(c){ return CURRENCY_SYMBOLS[c]||(c?c+" ":""); }
 const fmtNum = n => Number(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -165,6 +165,28 @@ function useMultiConvert(items,target,retryTick=0){
   // eslint-disable-next-line
   },[JSON.stringify(items),target,retryTick]);
   return total;
+}
+// What 1 unit of each currency is worth in pesos, and the date the rate service published it.
+function usePhpRates(currencies){
+  const[fx,setFx]=useState({rates:[],date:""});
+  useEffect(()=>{
+    let live=true;
+    (async()=>{
+      const rates=[];let date="";
+      for(const c of currencies){
+        try{
+          const d=await(await fetch(`https://open.er-api.com/v6/latest/${c}`)).json();
+          if(d.result!=="success"||!d.rates?.PHP)continue;
+          rates.push({currency:c,rate:d.rates.PHP});
+          date=new Date(d.time_last_update_unix*1000).toLocaleDateString(undefined,{year:"numeric",month:"short",day:"numeric"});
+        }catch{}
+      }
+      if(live)setFx({rates,date});
+    })();
+    return()=>{live=false;};
+  // eslint-disable-next-line
+  },[currencies.join(",")]);
+  return fx;
 }
 function useConvertedItems(items,target,retryTick=0){
   const[converted,setConverted]=useState(null);
@@ -439,7 +461,7 @@ function EnvelopeView({bank,bankId,setBanks,tags}){
     setEnvName("");setEnvBal("");setEnvGoal("");setEnvBudget("");setEnvEmoji("🗂️");setShowAdd(false);
   };
   const saveEnvEdit=()=>{
-    updateBank(b=>({...b,envelopes:b.envelopes.map(e=>e.id!==editEnv.id?e:{...e,name:editEnv.name,emoji:editEnv.emoji,goal:parseFloat(editEnv.goal)||null,budget:parseFloat(editEnv.budget)||null})}));
+    updateBank(b=>({...b,envelopes:b.envelopes.map(e=>e.id!==editEnv.id?e:{...e,name:editEnv.name,emoji:editEnv.emoji,goal:parseFloat(editEnv.goal)||null,goalDue:editEnv.goalDue||null,budget:parseFloat(editEnv.budget)||null})}));
     setEditEnv(null);
   };
   const delEnvelope=envId=>{
@@ -494,7 +516,7 @@ function EnvelopeView({bank,bankId,setBanks,tags}){
                 <div style={{fontSize:13,color:e.isUnalloc?T.faint:T.text,fontStyle:e.isUnalloc?"italic":"normal",display:"flex",alignItems:"center",gap:6,minWidth:0}}>
                   <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",minWidth:0}}>{e.name}</span>
                   {e.goal?<span style={{fontSize:11,color:T.faint,whiteSpace:"nowrap",flexShrink:0}}>Goal: {sym(currency)}{fmtNum(e.goal)}</span>:null}
-                  {!e.isUnalloc&&<button onClick={()=>setEditEnv({id:e.id,name:e.name,emoji:e.emoji||"🗂️",goal:e.goal||"",budget:e.budget||""})} style={{background:"none",border:"none",color:T.subtext,cursor:"pointer",fontSize:12,padding:0,flexShrink:0}}>✏️</button>}
+                  {!e.isUnalloc&&<button onClick={()=>setEditEnv({id:e.id,name:e.name,emoji:e.emoji||"🗂️",goal:e.goal||"",goalDue:e.goalDue||"",budget:e.budget||""})} style={{background:"none",border:"none",color:T.subtext,cursor:"pointer",fontSize:12,padding:0,flexShrink:0}}>✏️</button>}
                 </div>
                 {e.goal&&!e.isUnalloc&&(()=>{const pct=Math.min(100,Math.round((e.balance/e.goal)*100));const rem=e.goal-e.balance;return(<div style={{marginTop:4}}><div style={{background:T.card,borderRadius:99,height:5,overflow:"hidden"}}><div style={{width:`${pct}%`,height:"100%",background:pct>=100?"#10B981":color,borderRadius:99}}/></div><div style={{fontSize:10,color:pct>=100?"#10B981":T.faint,marginTop:2}}>{pct}%{pct>=100?" ✓":<span style={{marginLeft:4,color:T.subtext}}>· {sym(currency)}{fmtNum(rem)} left</span>}</div></div>);})()}
                 {e.budget&&!e.isUnalloc&&(()=>{const spent=envelopeMonthSpend(e);const pct=Math.min(100,Math.round((spent/e.budget)*100));const over=spent>e.budget;const rem=e.budget-spent;const days=daysLeftInMonth();const perDay=!over&&days>0?rem/days:null;return(<div style={{marginTop:4}}><div style={{fontSize:10,color:T.faint,marginBottom:1}}>Budget this month</div><div style={{background:T.card,borderRadius:99,height:5,overflow:"hidden"}}><div style={{width:`${pct}%`,height:"100%",background:over?"#ef4444":"#F59E0B",borderRadius:99}}/></div><div style={{fontSize:10,color:over?"#ef4444":T.faint,marginTop:2}}>{sym(currency)}{fmtNum(spent)} / {sym(currency)}{fmtNum(e.budget)}{over?` · ${sym(currency)}${fmtNum(Math.abs(rem))} over`:` · ${sym(currency)}${fmtNum(rem)} left`}</div>{perDay!==null&&<div style={{fontSize:10,color:T.faint,marginTop:1}}>{sym(currency)}{fmtNum(perDay)}/day · {sym(currency)}{fmtNum(perDay*7)}/week · {days} day{days!==1?"s":""} left</div>}</div>);})()}
@@ -532,6 +554,7 @@ function EnvelopeView({bank,bankId,setBanks,tags}){
         <div style={{fontSize:12,color:T.subtext,marginBottom:4}}>Icon</div>
         <EmojiPicker value={editEnv.emoji} onPick={em=>setEditEnv(v=>({...v,emoji:em}))}/>
         <Inp label="Goal (blank to remove)" type="number" value={editEnv.goal} onChange={e=>setEditEnv(v=>({...v,goal:e.target.value}))}/>
+        <Inp label="Goal due date (optional)" type="date" value={editEnv.goalDue} onChange={e=>setEditEnv(v=>({...v,goalDue:e.target.value}))}/>
         <Inp label="Monthly Budget (blank to remove)" type="number" value={editEnv.budget} onChange={e=>setEditEnv(v=>({...v,budget:e.target.value}))}/>
         <Btn color={color} onClick={saveEnvEdit} style={{width:"100%"}}>Save</Btn>
       </Modal>}
@@ -875,7 +898,7 @@ function subGain(s){const g=s.value-(s.cost||0);const pct=s.cost?(g/s.cost*100):
 function subATHATL(s){const vals=(s.history||[]).map(h=>h.value);if(!vals.length)return{ath:s.value,atl:s.value};return{ath:Math.max(...vals),atl:Math.min(...vals)};}
 function invTotals(inv){const items=inv.items||[];const value=items.reduce((s,i)=>s+(i.value||0),0);const cost=items.reduce((s,i)=>s+(i.cost||0),0);const g=value-cost;const pct=cost?(g/cost*100):0;return{value,cost,g,pct};}
 
-function BucketBlock({bucket,invs,bucketItems,overviewCur,onAddItem,onEditInv,onDelInv,onEditItem,onDelItem,onHist,updateValOf,setUpdateValOf,newVal,setNewVal,recordValue}){
+function BucketBlock({bucket,invs,bucketItems,overviewCur,onAddItem,onEditInv,onDelInv,onEditItem,onDelItem,onHist,updateValOf,setUpdateValOf,newVal,setNewVal,recordValue,hideTotals}){
   const bucketTotal=useMultiConvert(bucketItems,overviewCur);
   return(
     <div style={{marginBottom:20}}>
@@ -928,6 +951,14 @@ function BucketBlock({bucket,invs,bucketItems,overviewCur,onAddItem,onEditInv,on
                           </div>
                         </div>
                       </div>
+                      {it.dividends?.length>0&&<div style={{marginTop:8,paddingTop:6,borderTop:`1px dashed ${T.border}`}}>
+                        <div style={{fontSize:10,color:T.faint,fontWeight:700,textTransform:"uppercase",letterSpacing:".05em"}}>Dividends</div>
+                        {[...it.dividends].sort((a,b)=>b.date.localeCompare(a.date)).map(d=>(
+                          <div key={d.id} style={{display:"flex",justifyContent:"space-between",gap:8,fontSize:11,color:T.subtext,marginTop:3}}>
+                            <span>{d.date}{d.note?` · ${d.note}`:""}</span><span style={{color:"#10B981",fontWeight:600}}>{hideTotals?"••••":`+${sym(d.currency)}${fmtNum(d.amount)}`}</span>
+                          </div>
+                        ))}
+                      </div>}
                       {updateValOf&&updateValOf.invId===inv.id&&updateValOf.itemId===it.id&&(
                         <div style={{display:"flex",gap:6,marginTop:8}}>
                           <input type="number" value={newVal} onChange={e=>setNewVal(e.target.value)} placeholder="New market value" style={{flex:1,background:T.input,border:`1px solid ${T.border}`,borderRadius:8,padding:"5px 10px",color:T.text,fontSize:12}}/>
@@ -1019,7 +1050,7 @@ function InvestmentsSection({investments,setInvestments,hideTotals}){
       {investments.length===0&&<div style={{color:T.faint,textAlign:"center",padding:32}}>No investments yet.</div>}
       {Object.entries(grouped).map(([bucket,invs])=>{
         const bucketItems=invs.flatMap(inv=>(inv.items||[]).map(it=>({amount:it.value,currency:it.currency})));
-        return(<BucketBlock key={bucket} bucket={bucket} invs={invs} bucketItems={bucketItems} overviewCur={overviewCur} onAddItem={setAddItemTo} onEditInv={setEditInv} onDelInv={setConfirmDelInv} onEditItem={setEditItem} onDelItem={setConfirmDelItem} onHist={setShowHist} updateValOf={updateValOf} setUpdateValOf={setUpdateValOf} newVal={newVal} setNewVal={setNewVal} recordValue={recordValue}/>);
+        return(<BucketBlock key={bucket} bucket={bucket} invs={invs} bucketItems={bucketItems} overviewCur={overviewCur} onAddItem={setAddItemTo} onEditInv={setEditInv} onDelInv={setConfirmDelInv} onEditItem={setEditItem} onDelItem={setConfirmDelItem} onHist={setShowHist} updateValOf={updateValOf} setUpdateValOf={setUpdateValOf} newVal={newVal} setNewVal={setNewVal} recordValue={recordValue} hideTotals={hideTotals}/>);
       })}
       {confirmDelInv&&<ConfirmModal message={`Delete investment "${confirmDelInv.name}"?`} detail="All its holdings and history will be removed." requireDel onConfirm={()=>delInv(confirmDelInv.id)} onClose={()=>setConfirmDelInv(null)}/>}
       {confirmDelItem&&<ConfirmModal message={`Delete holding "${confirmDelItem.name}"?`} requireDel onConfirm={()=>delItem(confirmDelItem.invId,confirmDelItem.itemId)} onClose={()=>setConfirmDelItem(null)}/>}
@@ -1646,6 +1677,8 @@ function QuickAdd({banks,setBanks,tags}){
 function UniversalTotal({banks,investments,target,setTarget,hideTotals}){
   const items=[...banks.map(b=>({amount:bankTotal(b),currency:b.currency})),...investments.flatMap(inv=>(inv.items||[]).map(it=>({amount:it.value,currency:it.currency})))];
   const total=useMultiConvert(items,target);
+  const php=useMultiConvert(items,"PHP");
+  const fx=usePhpRates([...new Set(items.map(i=>i.currency))].filter(c=>c!=="PHP"));
   return(
     <div style={{background:"linear-gradient(135deg,#3B82F6,#8B5CF6)",borderRadius:14,padding:20,color:"#fff"}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
@@ -1657,7 +1690,68 @@ function UniversalTotal({banks,investments,target,setTarget,hideTotals}){
           {CURRENCY_LIST.map(c=><option key={c} value={c} style={{color:"#000"}}>{c}</option>)}
         </select>
       </div>
+      {target!=="PHP"&&<div style={{fontSize:14,fontWeight:700,marginTop:6,opacity:0.95}}>{hideTotals?"••••••":php===null?"…":`≈ ₱${fmtNum(php)}`}</div>}
+      {fx.rates.length>0&&<div style={{fontSize:11,opacity:0.8,marginTop:6}}>{fx.rates.map(r=>`${r.currency} 1 = ₱${r.rate.toFixed(r.rate<1?4:2)}`).join(" · ")}{fx.date?` · rates as of ${fx.date}`:""}</div>}
     </div>
+  );
+}
+
+const dashCard=()=>({background:T.card,border:`1px solid ${T.border}`,borderRadius:12,padding:14});
+const dashTitle=()=>({fontSize:11,color:T.faint,textTransform:"uppercase",letterSpacing:".06em",fontWeight:700,margin:"0 0 10px"});
+const goalEnvelopes=banks=>banks.flatMap(b=>b.envelopes.filter(e=>e.goal>0).map(e=>({...e,bank:b})));
+const isLockin=e=>/lock[\s-]?in/i.test(e.name);
+function GoalRow({e,hideTotals,showGap}){
+  const c=e.bank.currency,gap=e.goal-e.balance,short=gap>0.005,pct=Math.max(0,Math.min(100,Math.round(e.balance/e.goal*100)));
+  const overdue=short&&e.goalDue&&e.goalDue<localDateStr();
+  return(
+    <div style={{marginTop:10}}>
+      <div style={{display:"flex",justifyContent:"space-between",gap:10,fontSize:12.5}}>
+        <span style={{fontWeight:600,color:T.text,minWidth:0}}>{e.emoji||"🗂️"} {e.name} <span style={{color:T.faint,fontWeight:400,fontSize:11}}>{e.bank.name}</span></span>
+        <span style={{flexShrink:0,fontWeight:700,color:showGap&&short?"#ef4444":T.subtext}}>{hideTotals?"••••":showGap&&short?`${sym(c)}${fmtNum(gap)} short`:`${pct}%`}</span>
+      </div>
+      <div style={{background:T.card2,borderRadius:8,height:8,overflow:"hidden",margin:"5px 0 3px"}}><div style={{width:`${pct}%`,height:"100%",background:short?"#3B82F6":"#10B981"}}/></div>
+      <div style={{fontSize:11,color:overdue?"#ef4444":T.faint}}>{hideTotals?"••••":`${sym(c)}${fmtNum(e.balance)} of ${sym(c)}${fmtNum(e.goal)}`}{e.goalDue?` · ${overdue?"overdue, was due":"due"} ${e.goalDue}`:""}</div>
+    </div>
+  );
+}
+function LockinSection({banks,hideTotals}){
+  const list=goalEnvelopes(banks).filter(isLockin);
+  if(!list.length)return null;
+  return <div><div style={dashTitle()}>Lock-in</div><div style={dashCard()}>{list.map(e=><GoalRow key={`${e.bank.id}-${e.id}`} e={e} hideTotals={hideTotals} showGap/>)}</div></div>;
+}
+function GoalsSection({banks,hideTotals}){
+  const list=goalEnvelopes(banks).filter(e=>!isLockin(e)).sort((a,b)=>(a.goalDue||"9999").localeCompare(b.goalDue||"9999"));
+  if(!list.length)return null;
+  return <div><div style={dashTitle()}>Goals</div><div style={dashCard()}>{list.map(e=><GoalRow key={`${e.bank.id}-${e.id}`} e={e} hideTotals={hideTotals}/>)}</div></div>;
+}
+function OwedSection({receivables,hideTotals}){
+  const open=(receivables||[]).filter(OPEN_RECEIVABLE).sort((a,b)=>(a.due||"9999").localeCompare(b.due||"9999"));
+  if(!open.length)return null;
+  const totals={};open.forEach(r=>{totals[r.currency]=(totals[r.currency]||0)+r.amount;});
+  const today=localDateStr();
+  return(
+    <div><div style={dashTitle()}>Owed to me</div><div style={dashCard()}>
+      <div style={{fontSize:19,fontWeight:700,color:T.text}}>{hideTotals?"••••••":Object.entries(totals).map(([c,v])=>`${sym(c)}${fmtNum(v)}`).join(" · ")}</div>
+      {open.map(r=>{const overdue=r.due&&r.due<today;return(
+        <div key={r.id} style={{display:"flex",justifyContent:"space-between",gap:10,marginTop:10,fontSize:12.5,color:T.text}}>
+          <div style={{minWidth:0}}><b>{r.who}</b><div style={{fontSize:11,color:overdue?"#ef4444":T.faint}}>{[overdue?"overdue":r.status,r.due?`due ${r.due}`:"",r.note].filter(Boolean).join(" · ")}</div></div>
+          <span style={{flexShrink:0,fontWeight:700}}>{hideTotals?"••••":`${sym(r.currency)}${fmtNum(r.amount)}`}</span>
+        </div>);})}
+    </div></div>
+  );
+}
+function LateSection({banks,recurring,hideTotals}){
+  const today=localDateStr();
+  const late=recurringStatus(banks,recurring,today.slice(0,7),today).filter(r=>r.status==="missing");
+  if(!late.length)return null;
+  return(
+    <div><div style={dashTitle()}>Late this month</div><div style={{...dashCard(),borderColor:"#ef444466"}}>
+      {late.map(r=>(
+        <div key={r.id} style={{display:"flex",justifyContent:"space-between",gap:10,padding:"4px 0",fontSize:12.5,color:T.text}}>
+          <div style={{minWidth:0}}><b>⚠️ {r.name}</b><div style={{fontSize:11,color:"#ef4444"}}>{r.amount>0?"Not received":"Not paid"} · was due {r.due}{r.account?` · ${r.account}`:""}</div></div>
+          <span style={{flexShrink:0,fontWeight:700}}>{hideTotals?"••••":`${sym(r.currency)}${fmtNum(Math.abs(r.amount))}`}</span>
+        </div>))}
+    </div></div>
   );
 }
 
@@ -1784,8 +1878,12 @@ function PinnedBudgetsSection({banks,setBanks,tags,pinnedBudgets}){
   );
 }
 const DASHBOARD_SECTIONS=[
+  {id:"late",label:"⚠️ Late Recurring"},
   {id:"networth",label:"💰 Total Net Worth"},
   {id:"budgets",label:"📌 Pinned Budgets"},
+  {id:"lockin",label:"🔒 Lock-in"},
+  {id:"goals",label:"🎯 Goals"},
+  {id:"owed",label:"🤝 Owed to Me"},
   {id:"banks",label:"🏦 Banks by Currency"},
   {id:"investments",label:"📈 Investments by Bucket"},
 ];
@@ -1797,8 +1895,12 @@ function resolveDashboardOrder(order){
   const valid=(order||[]).filter(id=>DEFAULT_DASHBOARD_ORDER.includes(id));
   return[...valid,...DEFAULT_DASHBOARD_ORDER.filter(id=>!valid.includes(id))];
 }
-function Dashboard({banks,setBanks,tags,investments,overviewCur,setOverviewCur,hideTotals,setHideTotals,pinnedBudgets,dashboardOrder}){
+function Dashboard({banks,setBanks,tags,investments,overviewCur,setOverviewCur,hideTotals,setHideTotals,pinnedBudgets,dashboardOrder,receivables,recurring}){
   const sections={
+    late:<LateSection banks={banks} recurring={recurring} hideTotals={hideTotals}/>,
+    lockin:<LockinSection banks={banks} hideTotals={hideTotals}/>,
+    goals:<GoalsSection banks={banks} hideTotals={hideTotals}/>,
+    owed:<OwedSection receivables={receivables} hideTotals={hideTotals}/>,
     networth:<UniversalTotal banks={banks} investments={investments} target={overviewCur} setTarget={setOverviewCur} hideTotals={hideTotals}/>,
     budgets:<PinnedBudgetsSection banks={banks} setBanks={setBanks} tags={tags} pinnedBudgets={pinnedBudgets}/>,
     banks:<BanksByCurrency banks={banks} hideTotals={hideTotals}/>,
@@ -2018,6 +2120,8 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
   const[focusBank,setFocusBank]=useState(null);
   const openBank=bankId=>{setFocusBank(String(bankId));setTab(1);};
   const[dashboardOrder,setDashboardOrder]=useState(DEFAULT_DASHBOARD_ORDER);
+  const[receivables,setReceivables]=useState([]);
+  const[recurring,setRecurring]=useState([]);
   const[syncStatus,setSyncStatus]=useState("loading");
   const isOnline=useOnlineStatus();
   const saveTimerRef=useRef(null);
@@ -2045,6 +2149,8 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
       if(data.analyticsPrefs)setAnalyticsPrefs(data.analyticsPrefs);
       if(Array.isArray(data.pinnedBudgets))setPinnedBudgets(data.pinnedBudgets);
       if(Array.isArray(data.dashboardOrder))setDashboardOrder(data.dashboardOrder);
+      if(Array.isArray(data.receivables))setReceivables(data.receivables);
+      if(Array.isArray(data.recurring))setRecurring(data.recurring);
   };
 
   // Adopt a state that came back from the cloud. If the user kept editing
@@ -2074,7 +2180,7 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
 
   useEffect(()=>{
     if(!initialLoadDone.current)return;
-    const payload={banks,investments,tags,notes,theme,appName,profile,overviewCur,hideTotals,analyticsPrefs,pinnedBudgets,dashboardOrder};
+    const payload={banks,investments,tags,notes,theme,appName,profile,overviewCur,hideTotals,analyticsPrefs,pinnedBudgets,dashboardOrder,receivables,recurring};
     getCurrentPayload.current=()=>payload;
     saveLocalNow(userId,payload); // never wait on the network (or the debounce) to keep a copy on this device
     setSyncStatus("saving");
@@ -2089,7 +2195,7 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
       else{setSyncStatus("error");toast("error","Couldn't reach the server — saved on this device and will sync once it's back.");}
     },2000);
     return()=>clearTimeout(saveTimerRef.current);
-  },[banks,investments,tags,notes,theme,appName,profile,overviewCur,hideTotals,analyticsPrefs,pinnedBudgets,dashboardOrder,userId,isOnline]);
+  },[banks,investments,tags,notes,theme,appName,profile,overviewCur,hideTotals,analyticsPrefs,pinnedBudgets,dashboardOrder,receivables,recurring,userId,isOnline]);
 
   useEffect(()=>{
     const flushPendingSave=()=>{
@@ -2169,8 +2275,10 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
     if(p.analyticsPrefs)setAnalyticsPrefs(p.analyticsPrefs);
     if(Array.isArray(p.pinnedBudgets))setPinnedBudgets(p.pinnedBudgets);
     if(Array.isArray(p.dashboardOrder))setDashboardOrder(p.dashboardOrder);
+    if(Array.isArray(p.receivables))setReceivables(p.receivables);
+    if(Array.isArray(p.recurring))setRecurring(p.recurring);
   };
-  const getData=()=>({banks,investments,tags,notes,theme,appName,profile,overviewCur,hideTotals,analyticsPrefs,pinnedBudgets,dashboardOrder});
+  const getData=()=>({banks,investments,tags,notes,theme,appName,profile,overviewCur,hideTotals,analyticsPrefs,pinnedBudgets,dashboardOrder,receivables,recurring});
   const TAB_COLORS=["#3B82F6","#3B82F6","#8B5CF6","#06B6D4","#10B981","#64748B"];
 
   return(
@@ -2194,7 +2302,7 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
           {TABS.filter(t=>!assistantFor||t!=="Settings").map((t,i)=>(<button key={t} onClick={()=>setTab(i)} style={{background:tab===i?TAB_COLORS[i]:T.card,color:tab===i?"#fff":T.subtext,border:"none",borderRadius:8,padding:"7px 14px",cursor:"pointer",fontSize:13,fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>{t}</button>))}
         </div>
         {loadFailed?<div style={{textAlign:"center",padding:32,color:T.subtext,fontSize:14}}>Couldn't load these books. Check your connection and reload.</div>:syncStatus==="loading"?<DashboardSkeleton/>:<>
-        {tab===0&&<Dashboard banks={banks} setBanks={setBanks} tags={tags} investments={investments} overviewCur={overviewCur} setOverviewCur={setOverviewCur} hideTotals={hideTotals} setHideTotals={setHideTotals} pinnedBudgets={pinnedBudgets} dashboardOrder={dashboardOrder}/>}
+        {tab===0&&<Dashboard receivables={receivables} recurring={recurring} banks={banks} setBanks={setBanks} tags={tags} investments={investments} overviewCur={overviewCur} setOverviewCur={setOverviewCur} hideTotals={hideTotals} setHideTotals={setHideTotals} pinnedBudgets={pinnedBudgets} dashboardOrder={dashboardOrder}/>}
         {tab===1&&<BanksSection banks={banks} setBanks={setBanks} tags={tags} focusBank={focusBank} clearFocusBank={()=>setFocusBank(null)}/>}
         {tab===2&&<InvestmentsSection investments={investments} setInvestments={setInvestments} hideTotals={hideTotals}/>}
         {tab===3&&<AnalyticsSection banks={banks} setBanks={setBanks} tags={tags} setTags={setTags} investments={investments} prefs={analyticsPrefs} setPrefs={setAnalyticsPrefs} onOpenBank={openBank}/>}
