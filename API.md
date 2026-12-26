@@ -37,11 +37,21 @@ curl -H "Authorization: Bearer $ACOUNTEE_KEY" https://www.acountee.com/api/accou
 
 ```json
 {
-  "accounts": [{ "id": 1700000000001, "name": "BPI", "currency": "PHP", "balance": 1500,
-    "envelopes": [{ "id": "__unallocated__", "name": "Unallocated", "balance": 1000, "budget": null, "goal": null }] }],
-  "holdings": [{ "id": 1700000000100, "name": "AAPL", "investment": "Brokerage", "bucket": "Stocks", "currency": "USD", "value": 2400 }]
+  "accounts": [{ "id": 1700000000001, "name": "BPI", "currency": "PHP", "balance": 1500, "updated_at": "2026-12-24T09:12:40.000Z",
+    "envelopes": [{ "id": "__unallocated__", "name": "Unallocated", "balance": 1000, "budget": null, "goal": null, "goal_due": null }] }],
+  "holdings": [{ "id": 1700000000100, "name": "AAPL", "investment": "Brokerage", "bucket": "Stocks", "currency": "USD", "value": 2400,
+    "updated_at": "2026-12-20T03:00:00.000Z", "dividends": [] }]
 }
 ```
+
+### `updated_at`
+
+When an account's balance, or a holding's value, last changed (UTC, ISO 8601). Compare it with today's date to find stale figures.
+
+- **Account:** any change to the balance counts: a transaction added, edited, moved or deleted, a transfer, a manual balance edit, in the app or through the API. Editing a tag, note or payee does not.
+- **Holding:** a value update counts, even if you re-confirm the same number, because that adds a history point. A dividend does not.
+- **Older data:** figures last changed before this field existed are estimated from what was recorded. An account uses its newest transaction's entry time (or when the account was created), and a holding uses its last value-history entry. This can be earlier than the true time, since deleting a transaction or editing a balance by hand left no record. Anything changed after the update is exact.
+- It is `null` only if there is nothing at all to estimate from.
 
 ## GET /transactions
 

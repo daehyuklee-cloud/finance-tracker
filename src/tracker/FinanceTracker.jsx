@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useId } from "react";
 import { loadData, saveData, saveLocalNow, refreshFromRemote, syncWhenOnline } from "../db";
 import { merge3 } from "../merge";
-import { UNALLOC_ID, r2, addTransaction, updateTransaction, setHoldingValue, makeTransfer, monthSpend, daysLeft, recurringStatus, OPEN_RECEIVABLE } from "../ledger.mjs";
+import { UNALLOC_ID, r2, addTransaction, updateTransaction, setHoldingValue, makeTransfer, monthSpend, daysLeft, recurringStatus, OPEN_RECEIVABLE, stampBanks, stampInvestments } from "../ledger.mjs";
 import ApiKeysCard from "../ApiKeysCard";
 import AssistantsCard from "../AssistantsCard";
 import { ASSISTANTS_ON } from "../access";
@@ -17,7 +17,7 @@ const CURRENCY_LIST = Object.keys(CURRENCY_SYMBOLS);
 const INVESTMENT_BUCKETS = ["Stocks","ETF","Crypto","Artwork","Watches","Real Estate","Companies","Bonds","Other"];
 const BUCKET_ICONS = { Stocks:"📈", ETF:"📊", Crypto:"🪙", Artwork:"🖼️", Watches:"⌚", "Real Estate":"🏠", Companies:"🏢", Bonds:"📜", Other:"📦" };
 function bucketColor(bucket){ const idx=INVESTMENT_BUCKETS.indexOf(bucket); return COLORS_LIST[Math.max(0,idx)%COLORS_LIST.length]; }
-const VERSION = "v5.26.0";
+const VERSION = "v5.27.0";
 
 function sym(c){ return CURRENCY_SYMBOLS[c]||(c?c+" ":""); }
 const fmtNum = n => Number(n||0).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -2106,8 +2106,12 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
   const[tab,setTab]=useState(0);
   const[theme,setTheme]=useState("light");
   T=THEMES[theme];
-  const[banks,setBanks]=useState([]);
-  const[investments,setInvestments]=useState([]);
+  const[banks,setBanksRaw]=useState([]);
+  const[investments,setInvestmentsRaw]=useState([]);
+  // Anything the user does goes through these and stamps the accounts/holdings it changed.
+  // Loading from the cloud and merging another device's copy use the Raw setters, which keep their stamps.
+  const setBanks=useCallback(u=>setBanksRaw(prev=>stampBanks(prev,typeof u==="function"?u(prev):u)),[]);
+  const setInvestments=useCallback(u=>setInvestmentsRaw(prev=>stampInvestments(prev,typeof u==="function"?u(prev):u)),[]);
   const[tags,setTags]=useState(["Food","Transport","Rent","Entertainment","Health","Shopping","Utilities","Salary"]);
   const notesState=useUndoable([]);
   const[notes,setNotes]=[notesState[0],notesState[1]];
@@ -2132,12 +2136,12 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
   // whenever another device's changes are folded in.
   const applyPayload=data=>{
     if(!data)return;
-      if(data.banks)setBanks(normalizeBanks(data.banks));
-      else if(data.phpBanks||data.sgdBanks)setBanks(normalizeBanks([...(data.phpBanks||[]).map(b=>({...b,currency:"PHP"})),...(data.sgdBanks||[]).map(b=>({...b,currency:"SGD"}))]));
+      if(data.banks)setBanksRaw(normalizeBanks(data.banks));
+      else if(data.phpBanks||data.sgdBanks)setBanksRaw(normalizeBanks([...(data.phpBanks||[]).map(b=>({...b,currency:"PHP"})),...(data.sgdBanks||[]).map(b=>({...b,currency:"SGD"}))]));
       let inv=[];
       if(data.investments){inv=data.investments.map(i=>{if(i.items)return i;const v=parseFloat(i.value)||0;return{id:i.id||Date.now()+Math.random(),name:i.name,bucket:i.bucket||"Stocks",items:[{id:Date.now()+Math.random(),name:i.name,currency:i.currency||"USD",cost:i.cost||0,value:v,notes:i.notes||"",history:i.history||[{value:v,date:new Date().toISOString()}]}]};});}
       if(data.crypto){const cryptoItems=data.crypto.map(c=>({id:(c.id||Date.now())+Math.random(),name:c.coin,currency:c.currency||"USD",cost:0,value:parseFloat(c.value)||0,notes:c.notes||`${c.amount} tokens`,history:[{value:parseFloat(c.value)||0,date:new Date().toISOString()}]}));if(cryptoItems.length)inv.push({id:Date.now()+Math.random(),name:"Crypto Portfolio",bucket:"Crypto",items:cryptoItems});}
-      setInvestments(inv);
+      setInvestmentsRaw(inv);
       if(data.tags)setTags(data.tags);
       if(Array.isArray(data.notes))setNotes(data.notes);
       else if(typeof data.notes==="string"&&data.notes.trim())setNotes([{id:Date.now(),text:data.notes}]);
@@ -2263,8 +2267,8 @@ export default function FinanceTracker({userId,userEmail,userName,userPhoto,isOf
   },[userId]);
 
   const importBackup=p=>{
-    if(p.banks)setBanks(normalizeBanks(p.banks));
-    if(p.investments)setInvestments(p.investments);
+    if(p.banks)setBanksRaw(normalizeBanks(p.banks));
+    if(p.investments)setInvestmentsRaw(p.investments);
     if(p.tags)setTags(p.tags);
     if(Array.isArray(p.notes))setNotes(p.notes);
     if(p.theme)setTheme(p.theme);

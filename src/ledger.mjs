@@ -111,3 +111,64 @@ export function recurringStatus(banks, items, month, today) {
   });
 }
 export const OPEN_RECEIVABLE = r => r.status === "open" || r.status === "partial";
+
+// ── Freshness ──
+// Each account and holding carries updatedAt: when its balance or value last
+// changed. The app and the API both pass every change through these, so the
+// stamp is set in exactly one way.
+const nowIso = () => new Date().toISOString();
+
+export function stampBanks(prev, next, now = nowIso()) {
+  const before = new Map((prev || []).map(b => [String(b.id), b]));
+  let touched = false;
+  const out = next.map(b => {
+    const old = before.get(String(b.id));
+    if (old && old.balance === b.balance) return b;
+    if (old && b.updatedAt && b.updatedAt !== old.updatedAt) return b; // already stamped by whoever changed it
+    touched = true;
+    return { ...b, updatedAt: now };
+  });
+  return touched ? out : next;
+}
+
+// A value update that repeats the same number still counts: it adds a history
+// entry, which is how "I checked, it's still this" is recorded.
+export function stampInvestments(prev, next, now = nowIso()) {
+  const before = new Map((prev || []).flatMap(i => (i.items || []).map(it => [String(it.id), it])));
+  let touched = false;
+  const out = next.map(inv => {
+    let rowTouched = false;
+    const items = (inv.items || []).map(it => {
+      const old = before.get(String(it.id));
+      if (old && old.value === it.value && (old.history || []).length === (it.history || []).length) return it;
+      if (old && it.updatedAt && it.updatedAt !== old.updatedAt) return it;
+      rowTouched = true;
+      return { ...it, updatedAt: now };
+    });
+    if (!rowTouched) return inv;
+    touched = true;
+    return { ...inv, items };
+  });
+  return touched ? out : next;
+}
+
+export function stampDoc(prev, next, now = nowIso()) {
+  const banks = next.banks ? stampBanks(prev?.banks, next.banks, now) : next.banks;
+  const investments = next.investments ? stampInvestments(prev?.investments, next.investments, now) : next.investments;
+  return banks === next.banks && investments === next.investments ? next : { ...next, banks, investments };
+}
+
+// Books written before stamps existed have none. Estimate from what they do
+// record: transaction ids and account ids are the time they were created, and
+// each holding's last history entry is when its value was last set.
+const iso = ms => (Number.isFinite(ms) && ms > 1e12 ? new Date(ms).toISOString() : null);
+export function bankUpdatedAt(b) {
+  if (typeof b.updatedAt === "string") return b.updatedAt;
+  const ids = (b.envelopes || []).flatMap(e => (e.transactions || []).map(t => Number(t.id)));
+  return iso(Math.max(Number(b.id) || 0, ...ids.filter(Number.isFinite)));
+}
+export function holdingUpdatedAt(it) {
+  if (typeof it.updatedAt === "string") return it.updatedAt;
+  const last = (it.history || []).map(h => Date.parse(h.date)).filter(Number.isFinite);
+  return iso(last.length ? Math.max(...last) : Number(it.id));
+}

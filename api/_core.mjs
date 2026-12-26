@@ -1,6 +1,6 @@
 // REST API logic. Storage is injected so it can be tested without a database.
 // The only delete is for transactions the calling key created itself.
-import { UNALLOC_ID, r2, signedAmount, addTransaction, updateTransaction, setHoldingValue, removeTransaction, makeTransfer, budgetStatus, recurringStatus } from "../src/ledger.mjs";
+import { UNALLOC_ID, r2, signedAmount, addTransaction, updateTransaction, setHoldingValue, removeTransaction, makeTransfer, budgetStatus, recurringStatus, stampDoc, bankUpdatedAt, holdingUpdatedAt } from "../src/ledger.mjs";
 
 const MAX_BATCH = 200;
 class ApiError extends Error { constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; } }
@@ -60,11 +60,11 @@ const dividendView = d => ({ id: d.id, date: d.date, amount: d.amount, currency:
 function getAccounts(doc) {
   return {
     accounts: (doc.banks || []).map(b => ({
-      id: b.id, name: b.name, currency: b.currency, balance: r2(b.envelopes.reduce((s, e) => s + e.balance, 0)),
+      id: b.id, name: b.name, currency: b.currency, balance: r2(b.envelopes.reduce((s, e) => s + e.balance, 0)), updated_at: bankUpdatedAt(b),
       envelopes: b.envelopes.map(e => ({ id: e.id, name: e.name, balance: r2(e.balance), budget: e.budget ?? null, goal: e.goal ?? null, goal_due: e.goalDue ?? null })),
     })),
     holdings: (doc.investments || []).flatMap(i => (i.items || []).map(it => ({
-      id: it.id, name: it.name, investment: i.name, bucket: i.bucket, currency: it.currency, value: it.value,
+      id: it.id, name: it.name, investment: i.name, bucket: i.bucket, currency: it.currency, value: it.value, updated_at: holdingUpdatedAt(it),
       dividends: (it.dividends || []).map(dividendView),
     }))),
   };
@@ -476,7 +476,7 @@ export async function handle({ method, path, query, body, authorization }, store
       const current = await store.load(key);
       if (!current) throw new ApiError(401, "invalid or revoked API key");
       const result = run(current.data, query || {}, body, new Set((current.created || []).map(String)));
-      if (result.doc && !(await store.save(key, result.doc, current.stamp))) continue; // changed underneath us: redo on fresh data
+      if (result.doc && !(await store.save(key, stampDoc(current.data, result.doc, store.now?.()), current.stamp))) continue; // changed underneath us: redo on fresh data
       return { status: method === "POST" && result.body.created?.length ? 201 : 200, body: result.body };
     }
     throw new ApiError(409, "your books changed while saving; try again");

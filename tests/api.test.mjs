@@ -15,7 +15,9 @@ const fresh = () => ({
 });
 function setup() {
   const s = { doc: fresh(), created: new Set(), stamp: 0, saves: 0, conflictOnce: null };
+  s.now = "2026-12-26T10:00:00.000Z";
   s.store = {
+    now: () => s.now,
     load: async k => k === KEY ? { data: structuredClone(s.doc), stamp: s.stamp, created: [...s.created] } : null,
     save: async (k, d, stamp) => {
       if (s.conflictOnce) { s.conflictOnce(); s.conflictOnce = null; s.stamp++; }
@@ -195,4 +197,38 @@ test("goal due date and note patch", async () => {
   const s = setup();
   assert.equal((await s.call("PATCH", "/envelopes/11", { goal: 1000, goal_due: "2027-01-31" })).body.envelope.goal_due, "2027-01-31");
   assert.equal((await s.call("PATCH", "/transactions/100", { note: "hi" })).body.transaction.note, "hi");
+});
+
+test("accounts and holdings report when they last changed", async () => {
+  const s = setup();
+  const before = (await s.call("GET", "/accounts")).body;
+  assert.equal(before.accounts[0].updated_at, null); // legacy data with no timestamps to estimate from
+  assert.ok("updated_at" in before.accounts[0] && "updated_at" in before.holdings[0]);
+
+  await s.call("POST", "/transactions", row());
+  let after = (await s.call("GET", "/accounts")).body;
+  assert.equal(after.accounts[0].updated_at, "2026-12-26T10:00:00.000Z");
+  assert.equal(after.accounts[1].updated_at, null); // the other account didn't change
+
+  s.now = "2026-12-27T08:30:00.000Z";
+  await s.call("POST", "/holdings/55/value", { value: 10 }); // same number, re-confirmed
+  after = (await s.call("GET", "/accounts")).body;
+  assert.equal(after.holdings[0].updated_at, "2026-12-27T08:30:00.000Z");
+  assert.equal(after.accounts[0].updated_at, "2026-12-26T10:00:00.000Z");
+
+  s.now = "2026-12-28T00:00:00.000Z";
+  await s.call("PATCH", "/transactions/100", { tag: "Food" }); // no balance change
+  assert.equal((await s.call("GET", "/accounts")).body.accounts[0].updated_at, "2026-12-26T10:00:00.000Z");
+  await s.call("POST", "/transfers", { from_account_id: 1, from_envelope_id: 11, to_account_id: 2, date: "2026-12-28", from_amount: 10, to_amount: 0.3 });
+  const both = (await s.call("GET", "/accounts")).body.accounts;
+  assert.deepEqual(both.map(a => a.updated_at), ["2026-12-28T00:00:00.000Z", "2026-12-28T00:00:00.000Z"]);
+});
+test("old books get an estimate from what they recorded", async () => {
+  const s = setup();
+  s.doc.banks[0].id = 1700000000000;
+  s.doc.banks[0].envelopes[1].transactions[0].id = 1760000000000;
+  s.doc.investments[0].items[0].history = [{ value: 9, date: "2026-11-01T00:00:00.000Z" }, { value: 10, date: "2026-12-01T00:00:00.000Z" }];
+  const r = (await s.call("GET", "/accounts")).body;
+  assert.equal(r.accounts[0].updated_at, new Date(1760000000000).toISOString());
+  assert.equal(r.holdings[0].updated_at, "2026-12-01T00:00:00.000Z");
 });

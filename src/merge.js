@@ -80,15 +80,18 @@ function mergeEnvelope(b, l, r) {
   return { ...mergeFields(b, l, r, ["transactions", "balance"]), balance, transactions: txs };
 }
 
+// When both sides changed something, the later "last changed" time wins.
+const newest = (l, r) => { const t = [l.updatedAt, r.updatedAt].filter(Boolean).sort().pop(); return t ? { updatedAt: t } : {}; };
+
 function mergeBank(b, l, r) {
   const envelopes = mergeList(b?.envelopes, l.envelopes, r.envelopes, mergeEnvelope, "end");
   const unexplained = b ? (l.balance - b.balance) - (sumEnv(l.envelopes) - sumEnv(b.envelopes)) : 0;
   const balance = r2(r.balance + (sumEnv(envelopes) - sumEnv(r.envelopes)) + unexplained);
-  return { ...mergeFields(b, l, r, ["envelopes", "balance"]), balance, envelopes };
+  return { ...mergeFields(b, l, r, ["envelopes", "balance"]), ...newest(l, r), balance, envelopes };
 }
 
 function mergeHolding(b, l, r) {
-  const out = { ...mergeFields(b, l, r, ["dividends"]) };
+  const out = { ...mergeFields(b, l, r, ["dividends"]), ...newest(l, r) };
   if (l.dividends || r.dividends) out.dividends = mergeList(b?.dividends, l.dividends, r.dividends, keepLocal, "end");
   return out;
 }
