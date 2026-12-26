@@ -64,7 +64,7 @@ function getAccounts(doc) {
       envelopes: b.envelopes.map(e => ({ id: e.id, name: e.name, balance: r2(e.balance), budget: e.budget ?? null, goal: e.goal ?? null, goal_due: e.goalDue ?? null })),
     })),
     holdings: (doc.investments || []).flatMap(i => (i.items || []).map(it => ({
-      id: it.id, name: it.name, investment: i.name, bucket: i.bucket, currency: it.currency, value: it.value, updated_at: holdingUpdatedAt(it),
+      id: it.id, name: it.name, investment: i.name, bucket: i.bucket, currency: it.currency, value: it.value, cost: Number.isFinite(Number(it.cost)) ? Number(it.cost) : 0, updated_at: holdingUpdatedAt(it),
       dividends: (it.dividends || []).map(dividendView),
     }))),
   };
