@@ -39,10 +39,14 @@ curl -H "Authorization: Bearer $ACOUNTEE_KEY" https://www.acountee.com/api/accou
 {
   "accounts": [{ "id": 1700000000001, "name": "BPI", "currency": "PHP", "balance": 1500, "updated_at": "2026-12-24T09:12:40.000Z",
     "envelopes": [{ "id": "__unallocated__", "name": "Unallocated", "balance": 1000, "budget": null, "goal": null, "goal_due": null }] }],
-  "holdings": [{ "id": 1700000000100, "name": "AAPL", "investment": "Brokerage", "bucket": "Stocks", "currency": "USD", "value": 2400,
+  "holdings": [{ "id": 1700000000100, "name": "AAPL", "investment": "Brokerage", "bucket": "Stocks", "currency": "USD", "value": 2400, "cost": 2000,
     "updated_at": "2026-12-20T03:00:00.000Z", "dividends": [] }]
 }
 ```
+
+### `cost`
+
+Every holding has `cost`: the "Amount Invested (cost)" saved on it, a number in the holding's own `currency` (same as `value`). A holding with no cost saved returns `cost: 0`. Gain is `value - cost`.
 
 ### `updated_at`
 
